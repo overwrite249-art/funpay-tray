@@ -446,8 +446,14 @@ impl App {
                 });
                 kit::row(ui, &th, t("Remind if I haven't read it", "Нагадати, якщо не прочитано"), |ui| {
                     let (never, min) = (t("Never", "Ніколи"), t("min", "хв"));
-                    let names = [5, 15, 30].map(|n| format!("{n} {min}"));
-                    let items = [(0, never), (5, names[0].as_str()), (15, names[1].as_str()), (30, names[2].as_str())];
+                    let names = [1, 5, 15, 30].map(|n| format!("{n} {min}"));
+                    let items = [
+                        (0, never),
+                        (1, names[0].as_str()),
+                        (5, names[1].as_str()),
+                        (15, names[2].as_str()),
+                        (30, names[3].as_str()),
+                    ];
                     kit::choices(ui, &th, &mut self.cfg.remind_min, &items);
                 });
                 ui.horizontal(|ui| {
