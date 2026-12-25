@@ -1,6 +1,6 @@
 [package]
 name = "funpay-tray"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Unofficial native FunPay client for Windows that lives in the tray"
