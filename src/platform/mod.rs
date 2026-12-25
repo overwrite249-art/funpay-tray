@@ -5,6 +5,10 @@
 mod windows;
 #[cfg(windows)]
 pub use self::windows::*;
+#[cfg(windows)]
+mod install;
+#[cfg(windows)]
+pub use self::install::*;
 
 #[cfg(not(windows))]
 mod stub;
