@@ -83,20 +83,27 @@ Need (-not $service.HasExited) 'the service keeps running'
 Start-Sleep 3
 "      service alone: $(Memory $service)"
 Mock 'incoming?chat=104&text=Hello%20from%20the%20trial' | Out-Null
-Start-Sleep 6
+Start-Sleep 8
+Mock 'incoming?chat=101&text=%D0%9F%D1%80%D0%B8%D0%B2%D1%96%D1%82%20%D1%89%D0%B5%20%D1%80%D0%B0%D0%B7' | Out-Null
+Start-Sleep 8
 Shot 'notification'
+Need (-not $service.HasExited) 'the service survives notifications'
 # These machines are set to Do Not Disturb, so look in the notification center: Win+N.
 foreach ($k in (0x5B, 0), (0x4E, 0), (0x4E, 2), (0x5B, 2)) { [Native.Win]::keybd_event($k[0], 0, $k[1], 0) }
 Start-Sleep 3
 Shot 'notification-center'
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-Start-Sleep 1
+# Click the newest one: it should open that conversation.
+[Native.Win]::SetCursorPos(834, 278) | Out-Null
+[Native.Win]::mouse_event(2, 0, 0, 0, 0); [Native.Win]::mouse_event(4, 0, 0, 0, 0)
+Start-Sleep 6
+Shot 'notification-clicked'
+$window = Windows
+Need ($window.Count -eq 1) 'clicking a notification opens the window'
+if ($window.Count -eq 1) { $window[0].CloseMainWindow() | Out-Null; Start-Sleep 4 }
 
 # A second start only brings the first one forward.
 $again = Start-Process $Exe -PassThru
 Start-Sleep 6
-"      service is $($service.Id), the second copy was $($again.Id); running now:"
-Get-CimInstance Win32_Process -Filter "Name='funpay-tray.exe'" | ForEach-Object { "      $($_.ProcessId) from $($_.ParentProcessId), $($_.ThreadCount) threads: $($_.CommandLine)" }
 Need ($again.HasExited) 'a second copy does not stay'
 Need ((Windows).Count -eq 1) 'it opens the window of the first one'
 Shot 'reopened'
@@ -104,6 +111,9 @@ Shot 'reopened'
 [Native.Win]::PostMessage([Native.Win]::FindWindow('FunPayTrayWindow', $null), 0x10, 0, 0) | Out-Null
 Start-Sleep 4
 Stop-Process $mock -Force
+if (Test-Path "$out\data\FunPayTray\crash.log") { Get-Content "$out\data\FunPayTray\crash.log"; $bad = $true }
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue |
+    Where-Object Message -match 'funpay' | ForEach-Object { $_.Message; $bad = $true }
 Get-Process funpay-tray -ErrorAction SilentlyContinue | Stop-Process -Force
 Remove-ItemProperty $run FunPayTray -ErrorAction SilentlyContinue
 Remove-Item "$out\data" -Recurse -Force
