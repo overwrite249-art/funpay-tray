@@ -62,7 +62,7 @@ One executable, two processes:
 
 They talk over a pipe with one JSON message per line. The window never receives the key.
 
-`src/api.rs` holds the requests and parsers, `src/core.rs` the service, `src/platform/windows.rs` everything Win32 and
+`src/api.rs` holds the requests, `src/parse.rs` reads the answers, `src/core.rs` the service, `src/platform/windows.rs` everything Win32 and
 WinRT, `src/ui/` the window.
 
 ### Build
