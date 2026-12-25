@@ -55,6 +55,12 @@ pub fn pick_file(what: Pick, _owner: isize) -> Option<String> {
     std::env::var(format!("FUNPAY_TRAY_PICK_{what:?}").to_uppercase()).ok()
 }
 
+pub fn install(_hidden: bool) -> bool {
+    false
+}
+pub fn uninstall(_quiet: bool) {}
+pub fn remove(_wipe: bool, _quiet: bool) {}
+
 pub fn first_instance() -> bool {
     true
 }
