@@ -19,9 +19,14 @@
 
 ## Встановлення
 
-1. Завантажте `funpay-tray.exe` з [Releases](../../releases) і запустіть. Встановлювати нічого не треба.
+1. Завантажте `funpay-tray.exe` з [Releases](../../releases) і запустіть. Він сам встановиться для вашого користувача, без
+   прав адміністратора: ярлики в меню «Пуск» і на робочому столі, запуск разом із Windows.
 2. Увійдіть на funpay.com у браузері, натисніть F12, відкрийте Application → Cookies → funpay.com.
-3. Скопіюйте значення `golden_key` і вставте в застосунок.
+3. Скопіюйте значення `golden_key` і натисніть «Вставити» в застосунку.
+
+Щоб оновити, завантажте новий файл і запустіть. Щоб видалити: Налаштування Windows → Програми → FunPay Tray. Автозапуск
+вимикається в налаштуваннях застосунку. Програма лежить у `%LOCALAPPDATA%\Programs\FunPay Tray`, дані в
+`%APPDATA%\FunPayTray`.
 
 Файл не підписаний, тому Windows SmartScreen може показати попередження: «Докладніше» → «Виконати в будь-якому разі».
 
@@ -47,8 +52,9 @@
 An unofficial, fully native FunPay client for Windows, written in Rust. It lives in the tray, notifies you about new
 messages with a sound, and keeps you online. There is no browser or WebView inside.
 
-Get `funpay-tray.exe` from [Releases](../../releases), then paste the `golden_key` cookie from a browser where you are
-signed in. The key works like a password: it is stored encrypted with Windows DPAPI and sent only to funpay.com. Switch the
+Run `funpay-tray.exe` from [Releases](../../releases). It installs itself for the current user, without admin rights: Start
+menu and desktop shortcuts, and it starts with Windows. A newer download updates it. Remove it in Windows Settings → Apps.
+Then paste the `golden_key` cookie from a browser where you are signed in. The key works like a password: it is stored encrypted with Windows DPAPI and sent only to funpay.com. Switch the
 interface to English in Settings (Налаштування → Мова).
 
 ### How it works

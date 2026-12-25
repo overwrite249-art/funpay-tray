@@ -28,8 +28,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, IInspectable, Interface, PCWSTR, PWSTR, w};
 
-const APP_ID: &str = "FunPayTray";
-const CLASS: PCWSTR = w!("FunPayTrayWindow");
+pub(super) const APP_ID: &str = "FunPayTray";
+pub(super) const CLASS: PCWSTR = w!("FunPayTrayWindow");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_REFRESH: u32 = WM_APP + 3;
@@ -41,7 +41,7 @@ static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 /// Clicks only reach notifications that are still alive.
 static TOASTS: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
 
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
@@ -103,7 +103,7 @@ pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
 
 // ---- registry ----
 
-fn reg_set(key: &str, name: &str, value: &str) {
+pub(super) fn reg_set(key: &str, name: &str, value: &str) {
     let v = wide(value);
     unsafe {
         let _ = RegSetKeyValueW(
@@ -537,6 +537,17 @@ pub fn run_tray(core: &Arc<Core>, hidden: bool) {
         SetTimer(Some(hwnd), TRIM_TIMER, 20_000, None);
         if !hidden {
             core.show_window(None);
+        }
+        if std::env::args().any(|a| a == "--installed") {
+            notify(&Alert {
+                chat: None,
+                title: t("FunPay Tray is installed", "FunPay Tray встановлено").into(),
+                body: t(
+                    "It's in the Start menu and on the desktop, and starts with Windows. To remove it, open Settings, Apps.",
+                    "Він є в меню «Пуск» і на робочому столі та запускається з Windows. Видалити: Налаштування, Програми.",
+                )
+                .into(),
+            });
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
