@@ -18,7 +18,21 @@ mod sound;
 mod theme;
 mod ui;
 
+use std::io::Write;
+
+/// A program without a console has nowhere to print to, so crashes go to a file.
+fn log_crashes() {
+    std::panic::set_hook(Box::new(|info| {
+        let path = config::dir().join("crash.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{} v{}: {info}", model::now_unix(), env!("CARGO_PKG_VERSION"));
+        }
+        eprintln!("{info}");
+    }));
+}
+
 fn main() {
+    log_crashes();
     let has = |flag: &str| std::env::args().skip(1).any(|a| a == flag);
     if has("--ui") {
         ui::run();
