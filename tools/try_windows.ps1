@@ -7,7 +7,10 @@ $Exe = (Resolve-Path $Exe).Path
 New-Item -ItemType Directory -Force trial | Out-Null
 $out = (Resolve-Path trial).Path
 $env:FUNPAY_TRAY_BASE = 'http://127.0.0.1:8099'
+$env:FUNPAY_TRAY_UPDATES = 'http://127.0.0.1:8099/updates'
 $env:FUNPAY_TRAY_DIR = "$out\data"
+New-Item -ItemType Directory -Force "$out\data\FunPayTray" | Out-Null
+'{"hotkey": true}' | Set-Content "$out\data\FunPayTray\config.json"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace Native -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
@@ -128,8 +131,21 @@ if ($window.Count -eq 1) {
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
     Shot 'message-pasted'
     Need ((Mock 'log') -match 'pasted with Ctrl\+V') 'pasting into a message and sending it'
+    # And a screenshot from the clipboard.
+    $picture = New-Object System.Drawing.Bitmap 300, 160
+    [System.Drawing.Graphics]::FromImage($picture).Clear([System.Drawing.Color]::SteelBlue)
+    [System.Windows.Forms.Clipboard]::SetImage($picture)
+    [System.Windows.Forms.SendKeys]::SendWait('^v'); Start-Sleep 2
+    Shot 'picture-pasted'
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
+    Need ((Mock 'log') -match '"image": 777') 'pasting a screenshot and sending it'
     $window[0].CloseMainWindow() | Out-Null; Start-Sleep 4
 }
+
+[System.Windows.Forms.SendKeys]::SendWait('^%f'); Start-Sleep 5
+$window = Windows
+Need ($window.Count -eq 1) 'Ctrl+Alt+F opens the window'
+if ($window.Count -eq 1) { $window[0].CloseMainWindow() | Out-Null; Start-Sleep 4 }
 
 # The desktop shortcut only brings the running copy forward.
 Start-Process $links[1]
@@ -146,6 +162,22 @@ Start-Sleep 14
 Shot 'updated'
 Need ((Get-FileHash $installed).Hash -eq (Get-FileHash $update).Hash) 'a newer download updates the installed copy'
 Need ((Service) -and (Service).Id -ne $service.Id -and (Windows).Count -eq 1) 'the updated copy is running'
+
+# A new release installs itself while the window is closed, and only once.
+(Windows)[0].CloseMainWindow() | Out-Null
+Start-Sleep 4
+$service = Service
+$release = "$(Split-Path $Exe)\release.exe"
+Copy-Item $Exe $release
+Add-Content $release -Value ([byte[]](0, 0)) -AsByteStream
+Mock "update?version=9.9.9&file=$([uri]::EscapeDataString($release))" | Out-Null
+Start-Sleep 25
+Need ((Get-FileHash $installed).Hash -eq (Get-FileHash $release).Hash) 'a new release installs itself'
+$fresh = Service
+Need ($fresh -and $fresh.Id -ne $service.Id -and (Windows).Count -eq 0) 'the new version runs in the tray'
+Start-Sleep 12
+Need ((Service).Id -eq $fresh.Id) 'the same release is not installed again and again'
+Need ((Test-Path $key) -and (Mock 'log') -match 'POST runner') 'and the account is still signed in'
 
 if (Test-Path "$out\data\FunPayTray\crash.log") { Get-Content "$out\data\FunPayTray\crash.log"; $bad = $true }
 Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue |

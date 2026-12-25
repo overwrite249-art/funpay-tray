@@ -2,7 +2,7 @@ use super::Pick;
 use crate::core::{Alert, Core};
 use crate::i18n::t;
 use crate::model::now_unix;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::{IPropertyValue, TypedEventHandler};
@@ -14,16 +14,20 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
 use windows::Win32::Media::Multimedia::mciSendStringW;
-use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_SHA256_ALG_HANDLE, BCryptHash, CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData,
+};
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, IInspectable, Interface, PCWSTR, PWSTR, w};
@@ -34,6 +38,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_REFRESH: u32 = WM_APP + 3;
 const TRIM_TIMER: usize = 1;
+const HOTKEY: i32 = 1;
 
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 static TRAY: AtomicIsize = AtomicIsize::new(0);
@@ -99,6 +104,17 @@ pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
 
 pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     blob_op(data, |i, o| unsafe { CryptUnprotectData(i, None, None, None, None, 1, o) })
+}
+
+/// Lowercase hex.
+pub fn sha256(data: &[u8]) -> Option<String> {
+    let mut out = [0u8; 32];
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) }.ok().ok()?;
+    Some(out.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn local_hour() -> u32 {
+    unsafe { GetLocalTime() }.wHour.into()
 }
 
 // ---- registry ----
@@ -467,6 +483,21 @@ fn show_menu(hwnd: HWND, core: &Arc<Core>) {
     }
 }
 
+/// Ctrl+Alt+F. If another program already owns it, nothing happens.
+fn set_hotkey(hwnd: HWND, on: bool) {
+    static SET: AtomicBool = AtomicBool::new(false);
+    if SET.swap(on, Relaxed) == on {
+        return;
+    }
+    unsafe {
+        let _ = if on {
+            RegisterHotKey(Some(hwnd), HOTKEY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'F'))
+        } else {
+            UnregisterHotKey(Some(hwnd), HOTKEY)
+        };
+    }
+}
+
 extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let Some(core) = CORE.get() else { return unsafe { DefWindowProcW(hwnd, msg, wp, lp) } };
     match msg {
@@ -476,7 +507,11 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             _ => {}
         },
         WM_SHOW => core.show_window(None),
-        WM_REFRESH => update_icon(false),
+        WM_REFRESH => {
+            update_icon(false);
+            set_hotkey(hwnd, core.hotkey());
+        }
+        WM_HOTKEY => core.show_window(None),
         WM_POWERBROADCAST if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
             // Back from sleep: reconnect now instead of waiting for the timer.
             core.wake();
@@ -534,6 +569,7 @@ pub fn run_tray(core: &Arc<Core>, hidden: bool) {
         };
         TRAY.store(hwnd.0 as isize, Relaxed);
         update_icon(true);
+        set_hotkey(hwnd, core.hotkey());
         SetTimer(Some(hwnd), TRIM_TIMER, 20_000, None);
         if !hidden {
             core.show_window(None);
@@ -547,6 +583,17 @@ pub fn run_tray(core: &Arc<Core>, hidden: bool) {
                     "Він є в меню «Пуск» і на робочому столі та запускається з Windows. Видалити: Налаштування, Програми.",
                 )
                 .into(),
+            });
+        }
+        if std::env::args().any(|a| a == "--updated") {
+            notify(&Alert {
+                chat: None,
+                title: format!(
+                    "{} {}",
+                    t("FunPay Tray is now version", "FunPay Tray оновлено до версії"),
+                    env!("CARGO_PKG_VERSION")
+                ),
+                body: t("What's new is on GitHub, under Releases.", "Що нового: на GitHub у розділі Releases.").into(),
             });
         }
         let mut msg = MSG::default();

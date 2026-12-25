@@ -14,6 +14,12 @@
 - **Автопідняття пропозицій**, щойно FunPay дозволяє.
 - **Теми**: дев'ять готових, власні кольори, фон чату, бульбашки або список. Тему можна скопіювати кодом і надіслати другу.
 - **Шаблони відповідей** з `{name}` і `{me}`.
+- **Автоматичні повідомлення**: привітання для того, хто пише вперше, подяка після оплати й після підтвердження. Вимкнені,
+  доки ви їх не ввімкнете.
+- **Нотатки про покупців і закріплені чати**, лише на вашому ПК. Замовлення покупця відкриваються одним кліком із чату.
+- **Скриншот із буфера** вставляється в чат через Ctrl+V.
+- **Нагадування** про непрочитане, тихі години, окремий звук для замовлень, Ctrl+Alt+F відкриває вікно звідусіль.
+- **Автооновлення** з Releases цього репозиторію.
 - **Колір покупця** показує, скільки замовлень він у вас зробив: 1, 2–4, 5–9, 10+.
 - Українська та англійська мови.
 
@@ -24,7 +30,7 @@
 2. Увійдіть на funpay.com у браузері, натисніть F12, відкрийте Application → Cookies → funpay.com.
 3. Скопіюйте значення `golden_key` і натисніть «Вставити» в застосунку.
 
-Щоб оновити, завантажте новий файл і запустіть. Щоб видалити: Налаштування Windows → Програми → FunPay Tray. Автозапуск
+Далі застосунок оновлюється сам, поки його вікно закрите; вимкнути можна в налаштуваннях. Щоб видалити: Налаштування Windows → Програми → FunPay Tray. Автозапуск
 вимикається в налаштуваннях застосунку. Програма лежить у `%LOCALAPPDATA%\Programs\FunPay Tray`, дані в
 `%APPDATA%\FunPayTray`.
 
@@ -43,6 +49,8 @@
 - Поки застосунок працює, він опитує FunPay, і тому ви онлайн. Коли ПК вимкнено або спить, ви офлайн.
 - Відкритий чат позначається прочитаним, лише коли вікно справді перед вами.
 - Застосунок не робить нічого з грошима: виведення відкривається на сайті.
+- Мережа: funpay.com, sfunpay.com (зображення) і GitHub (оновлення). Ключ іде лише на funpay.com. Оновлення приймається
+  тільки з цього репозиторію, через HTTPS і з правильною контрольною сумою SHA-256.
 - Це не продукт FunPay. Якщо сайт змінить формат даних, щось може перестати працювати до оновлення.
 
 ---
@@ -53,7 +61,8 @@ An unofficial, fully native FunPay client for Windows, written in Rust. It lives
 messages with a sound, and keeps you online. There is no browser or WebView inside.
 
 Run `funpay-tray.exe` from [Releases](../../releases). It installs itself for the current user, without admin rights: Start
-menu and desktop shortcuts, and it starts with Windows. A newer download updates it. Remove it in Windows Settings → Apps.
+menu and desktop shortcuts, and it starts with Windows. It then updates itself from this repository's releases while its window
+is closed (HTTPS, SHA-256 checked, can be turned off). Remove it in Windows Settings → Apps.
 Then paste the `golden_key` cookie from a browser where you are signed in. The key works like a password: it is stored encrypted with Windows DPAPI and sent only to funpay.com. Switch the
 interface to English in Settings (Налаштування → Мова).
 
