@@ -148,3 +148,11 @@ pub fn save_key(key: &str) -> bool {
 pub fn forget_key() {
     let _ = std::fs::remove_file(dir().join("session.dat"));
 }
+
+/// Deletes everything this program has saved.
+pub fn wipe() {
+    for name in ["session.dat", "config.json", "icon.png", "crash.log"] {
+        let _ = std::fs::remove_file(dir().join(name));
+    }
+    let _ = std::fs::remove_dir(dir());
+}

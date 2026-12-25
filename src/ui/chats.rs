@@ -76,6 +76,7 @@ impl App {
                     .margin(vec2(10.0, 7.0))
                     .desired_width(ui.available_width() - w - 12.0);
                 let r = ui.add(edit);
+                kit::edit_menu(&r);
                 kit::bevel(ui.painter(), r.rect, &th, false);
                 let (rect, r) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
                 let on = self.only_unread;
@@ -676,7 +677,7 @@ impl App {
                         .desired_width(w)
                         .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 4, top: 5, bottom: 5 }))
                         .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
-                    ui.add(edit);
+                    kit::edit_menu(&ui.add(edit));
                 });
             });
             if kit::icon_button(ui, &th, Icon::Clip, t("Attach an image", "Додати зображення")).clicked() {
