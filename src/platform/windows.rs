@@ -15,13 +15,13 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
 use windows::Win32::Media::Multimedia::mciSendStringW;
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Shell::*;
@@ -156,8 +156,10 @@ pub fn notify(a: &Alert) {
 }
 
 fn toast(a: &Alert) -> windows::core::Result<()> {
-    thread_local!(static INIT: () = unsafe { let _ = RoInitialize(RO_INIT_MULTITHREADED); });
-    INIT.with(|()| ());
+    // Keeps Windows' notification library loaded. The calls below cache pointers
+    // into it, but the thread that shows a toast may end right after.
+    static LOADED: OnceLock<bool> = OnceLock::new();
+    LOADED.get_or_init(|| unsafe { CoIncrementMTAUsage() }.is_ok());
     let body: String = a.body.chars().take(400).collect();
     let actions = if a.chat.is_some() {
         format!(
@@ -244,7 +246,7 @@ pub fn play_sound(name: &str, volume: f32) {
     if name == "none" || volume == 0.0 {
         return;
     }
-    let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+    let _ = std::thread::Builder::new().spawn(move || {
         if let Some(wav) = crate::sound::wav(&name, volume) {
             unsafe {
                 let _ = PlaySoundW(PCWSTR(wav.as_ptr().cast()), None, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
@@ -498,7 +500,14 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 pub fn run_tray(core: &Arc<Core>, hidden: bool) {
     let _ = CORE.set(core.clone());
     // Lets notifications carry the app's name without installing a shortcut.
-    reg_set(&format!(r"Software\Classes\AppUserModelId\{APP_ID}"), "DisplayName", "FunPay Tray");
+    let about = format!(r"Software\Classes\AppUserModelId\{APP_ID}");
+    reg_set(&about, "DisplayName", "FunPay Tray");
+    let icon = crate::config::dir().join("icon.png");
+    let _ = std::fs::create_dir_all(crate::config::dir());
+    let drawn = crate::iconart::icon_rgba(96, 0, false);
+    if image::save_buffer(&icon, &drawn, 96, 96, image::ExtendedColorType::Rgba8).is_ok() {
+        reg_set(&about, "IconUri", &icon.to_string_lossy());
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID));

@@ -123,7 +123,7 @@ impl Core {
         }
         // Small stacks: these threads mostly wait.
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
-            std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(f).expect("cannot start a thread");
+            std::thread::Builder::new().name(name.into()).spawn(f).expect("cannot start a thread");
         };
         let c = core.clone();
         spawn("poll", Box::new(move || c.poll_loop(&wake_rx)));
