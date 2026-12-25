@@ -289,6 +289,16 @@ pub fn trim_memory() {
     }
 }
 
+/// The part of the main screen the taskbar leaves free, as x, y, width and
+/// height. Call before the window exists: the process is not DPI aware yet, so
+/// Windows answers in the scaled units the window size uses.
+pub fn work_area() -> Option<[f32; 4]> {
+    let mut r = RECT::default();
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut r).cast()), Default::default()) }.ok()?;
+    (r.right > r.left && r.bottom > r.top)
+        .then(|| [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32])
+}
+
 /// Colors the native title bar to match the theme (Windows 11; older versions
 /// only follow the dark/light part).
 pub fn style_window(hwnd: isize, bg: [u8; 3], fg: [u8; 3], dark: bool) {

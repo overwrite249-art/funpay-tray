@@ -14,6 +14,7 @@ Add-Type -Namespace Native -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte scan, uint f, System.IntPtr e);
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.IntPtr e);
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@
@@ -84,10 +85,18 @@ Start-Sleep 3
 Mock 'incoming?chat=104&text=Hello%20from%20the%20trial' | Out-Null
 Start-Sleep 6
 Shot 'notification'
+# These machines are set to Do Not Disturb, so look in the notification center: Win+N.
+foreach ($k in (0x5B, 0), (0x4E, 0), (0x4E, 2), (0x5B, 2)) { [Native.Win]::keybd_event($k[0], 0, $k[1], 0) }
+Start-Sleep 3
+Shot 'notification-center'
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+Start-Sleep 1
 
 # A second start only brings the first one forward.
 $again = Start-Process $Exe -PassThru
 Start-Sleep 6
+"      service is $($service.Id), the second copy was $($again.Id); running now:"
+Get-CimInstance Win32_Process -Filter "Name='funpay-tray.exe'" | ForEach-Object { "      $($_.ProcessId) from $($_.ParentProcessId), $($_.ThreadCount) threads: $($_.CommandLine)" }
 Need ($again.HasExited) 'a second copy does not stay'
 Need ((Windows).Count -eq 1) 'it opens the window of the first one'
 Shot 'reopened'
