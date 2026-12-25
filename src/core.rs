@@ -4,10 +4,11 @@ use crate::api::{self, Client, Error};
 use crate::config::{self, Config};
 use crate::i18n::t;
 use crate::model::*;
-use crate::platform;
+use crate::{platform, update};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 const RESIGN_EVERY: Duration = Duration::from_secs(40 * 60);
 const RAISE_EVERY: i64 = 4 * 3600;
+const KNOWN: &str = "known.json";
 
 /// A notification to show.
 #[derive(Clone, Debug)]
@@ -50,6 +52,12 @@ enum SlowJob {
     Tick,
 }
 
+/// A message the app writes by itself.
+struct AutoJob {
+    chat: i64,
+    text: String,
+}
+
 #[derive(Default)]
 struct History {
     tag: String,
@@ -80,6 +88,13 @@ struct State {
     sales_wanted: bool,
     /// Sales seen so far, only what the buyer summary needs.
     sales: HashMap<String, Order>,
+    /// The first list of sales has been seen, so later differences are news.
+    sales_primed: bool,
+    /// Chats the app answered by itself, with the newest message at that time.
+    /// They stay unread until the user opens them.
+    unseen: HashMap<i64, i64>,
+    /// Unread chats that still get a reminder, and since when they wait.
+    waiting: HashMap<i64, i64>,
 }
 
 struct Ui {
@@ -95,6 +110,13 @@ pub struct Core {
     wake: Sender<()>,
     chat_jobs: Sender<ChatJob>,
     slow_jobs: Sender<SlowJob>,
+    auto_jobs: Sender<AutoJob>,
+    update_jobs: Sender<()>,
+    update: Mutex<Update>,
+    /// A downloaded release: version and file.
+    ready: Mutex<Option<(String, PathBuf)>>,
+    /// Everyone who has ever written, so a greeting is sent only once.
+    known: Mutex<HashSet<i64>>,
 }
 
 type Res = Result<(), Error>;
@@ -104,6 +126,9 @@ impl Core {
         let (wake, wake_rx) = channel();
         let (chat_jobs, chat_rx) = channel();
         let (slow_jobs, slow_rx) = channel();
+        let (auto_jobs, auto_rx) = channel();
+        let (update_jobs, update_rx) = channel();
+        let known = config::read(KNOWN).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let core = Arc::new(Core {
             api: Client::new(),
             st: Mutex::default(),
@@ -112,6 +137,11 @@ impl Core {
             wake,
             chat_jobs,
             slow_jobs,
+            auto_jobs,
+            update_jobs,
+            update: Mutex::default(),
+            ready: Mutex::default(),
+            known: Mutex::new(known),
         });
         core.cfg().apply_lang();
         let has_key = config::load_key().is_some_and(|k| {
@@ -121,7 +151,6 @@ impl Core {
         if has_key {
             core.st().conn = Conn::Connecting;
         }
-        // Small stacks: these threads mostly wait.
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new().name(name.into()).spawn(f).expect("cannot start a thread");
         };
@@ -131,6 +160,12 @@ impl Core {
         spawn("chat", Box::new(move || c.chat_loop(&chat_rx)));
         let c = core.clone();
         spawn("slow", Box::new(move || c.slow_loop(&slow_rx)));
+        let c = core.clone();
+        spawn("auto", Box::new(move || c.auto_loop(&auto_rx)));
+        if update::enabled() {
+            let c = core.clone();
+            spawn("update", Box::new(move || c.update_loop(&update_rx)));
+        }
         core
     }
 
@@ -179,6 +214,10 @@ impl Core {
         self.cfg().auto_raise
     }
 
+    pub fn hotkey(&self) -> bool {
+        self.cfg().hotkey
+    }
+
     pub fn stay_online(&self) -> bool {
         self.cfg().stay_online
     }
@@ -217,6 +256,9 @@ impl Core {
         }
         if old.stay_online != new.stay_online {
             platform::set_autostart(new.stay_online);
+        }
+        if !old.auto_update && new.auto_update {
+            let _ = self.update_jobs.send(());
         }
         if old.auto_raise != new.auto_raise || old.raise_skip != new.raise_skip {
             let _ = self.slow_jobs.send(SlowJob::Tick);
@@ -268,6 +310,7 @@ impl Core {
                 }
                 self.poll()
             })();
+            self.remind();
             if self.st().conn == Conn::SignedOut {
                 continue;
             }
@@ -412,6 +455,11 @@ impl Core {
             let alerts = merge_chats(&mut st, fresh, open);
             (alerts, st.chats.clone())
         };
+        self.greet(&chats, &alerts);
+        // FunPay's own messages name an order; see what happened to it.
+        if alerts.iter().any(|c| c.last.contains('#')) {
+            let _ = self.slow_jobs.send(SlowJob::Buyers);
+        }
         self.send(ToUi::Chats(chats));
         platform::refresh_tray();
         // Not in the app: say it with a Windows notification and a sound.
@@ -429,6 +477,7 @@ impl Core {
         if new.is_empty() || self.muted() {
             return;
         }
+        let new_order = new.iter().any(|c| api::is_paid_order(&c.last));
         if notify {
             if new.len() > 3 {
                 self.notify(&Alert {
@@ -448,19 +497,146 @@ impl Core {
                 }
             }
         }
-        self.play_sound();
+        self.play(new_order);
     }
 
     fn notify(&self, a: &Alert) {
         platform::notify(a);
     }
 
-    fn play_sound(&self) {
+    /// For news; respects the quiet hours.
+    fn play(&self, order: bool) {
+        if !self.cfg().quiet_at(platform::local_hour()) {
+            self.play_sound(order);
+        }
+    }
+
+    fn play_sound(&self, order: bool) {
         let (name, volume) = {
             let c = self.cfg();
-            (c.sound.clone(), c.volume)
+            let own = order && !c.order_sound.is_empty();
+            (if own { c.order_sound.clone() } else { c.sound.clone() }, c.volume)
         };
         platform::play_sound(&name, volume);
+    }
+
+    /// Says once more that somebody is still waiting for an answer.
+    fn remind(&self) {
+        let (after, quiet, muted) = {
+            let c = self.cfg();
+            (i64::from(c.remind_min) * 60, c.quiet_at(platform::local_hour()), c.muted.clone())
+        };
+        if after == 0 || quiet || self.muted() || self.st().waiting.is_empty() || self.looking() {
+            return;
+        }
+        let late: Vec<Chat> = {
+            let mut st = self.st();
+            let late: Vec<i64> =
+                st.waiting.iter().filter(|(_, since)| now_unix() - **since >= after).map(|(id, _)| *id).collect();
+            st.waiting.retain(|id, _| !late.contains(id));
+            st.chats.iter().filter(|c| c.unread && late.contains(&c.id) && !muted.contains(&c.id)).cloned().collect()
+        };
+        for c in &late {
+            let title = format!("{}: {}", t("Still waiting for an answer", "Досі чекає на відповідь"), c.name);
+            self.notify(&Alert { chat: Some(c.id), title, body: c.last.clone() });
+        }
+        if !late.is_empty() {
+            self.play_sound(false);
+        }
+    }
+
+    // ---- messages the app writes by itself ----
+
+    /// Greets people who write for the first time. Whoever is already in the
+    /// list when the app first sees it counts as known.
+    fn greet(&self, all: &[Chat], news: &[Chat]) {
+        let strangers: Vec<&Chat> = {
+            let mut known = self.known.lock().unwrap();
+            let strangers = news.iter().filter(|c| !known.contains(&c.id)).collect();
+            let before = known.len();
+            known.extend(all.iter().map(|c| c.id));
+            if known.len() != before {
+                config::write(KNOWN, &serde_json::to_vec(&*known).unwrap_or_default());
+            }
+            strangers
+        };
+        let greet = self.cfg().greet.clone();
+        let me = self.st().me.as_ref().map_or(0, |m| m.id);
+        for c in strangers {
+            // Not to FunPay's own chats, and an order gets its own message.
+            if greet.on && peer_of(&c.node, me).is_some() && !api::is_paid_order(&c.last) {
+                self.write_by_itself(c.id, &greet.text, &c.name, None);
+            }
+        }
+    }
+
+    fn write_by_itself(&self, chat: i64, text: &str, name: &str, order: Option<&Order>) {
+        let me = self.st().me.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        let id = order.map(|o| format!("#{}", o.id)).unwrap_or_default();
+        let item = order.map(|o| o.title.as_str()).unwrap_or_default();
+        let text = fill(text, &[("{name}", name), ("{me}", &me), ("{order}", &id), ("{item}", item)]);
+        if !text.trim().is_empty() {
+            let _ = self.auto_jobs.send(AutoJob { chat, text: text.trim().to_owned() });
+        }
+    }
+
+    fn auto_loop(&self, jobs: &Receiver<AutoJob>) {
+        while let Ok(AutoJob { chat, text }) = jobs.recv() {
+            let send = || {
+                let node = self.node_of(chat).ok_or_else(|| Error::Odd("chat".into()))?;
+                self.api.send_unseen(&node, &text)
+            };
+            let mut r = send();
+            // FunPay limits how often one may write. After a lost connection the
+            // message may have arrived, so only a refusal is tried again.
+            if matches!(r, Err(Error::Refused(_) | Error::Slow(_))) {
+                std::thread::sleep(Duration::from_secs(30));
+                r = send();
+            }
+            match r {
+                Ok(()) => {
+                    let chats = {
+                        let mut st = self.st();
+                        // What was unread stays unread; FunPay may count the answer as read.
+                        if st.chats.iter().any(|c| c.id == chat && c.unread) || st.waiting.contains_key(&chat) {
+                            st.unseen.insert(chat, 0);
+                            if let Some(c) = st.chats.iter_mut().find(|c| c.id == chat) {
+                                c.unread = true;
+                            }
+                        }
+                        st.chats.clone()
+                    };
+                    self.send(ToUi::Chats(chats));
+                    platform::refresh_tray();
+                }
+                Err(e) => self.notify(&Alert {
+                    chat: Some(chat),
+                    title: t("Automatic message not sent", "Автоматичне повідомлення не надіслано").into(),
+                    body: e.to_string(),
+                }),
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
+
+    /// Reacts to orders that were just paid or confirmed.
+    fn on_orders(&self, paid: &[Order], done: &[Order]) {
+        let (on_paid, on_done) = {
+            let c = self.cfg();
+            (c.on_paid.clone(), c.on_done.clone())
+        };
+        for (orders, auto) in [(paid, on_paid), (done, on_done)] {
+            for o in orders.iter().filter(|_| auto.on) {
+                let chat = {
+                    let st = self.st();
+                    let me = st.me.as_ref().map_or(0, |m| m.id);
+                    st.chats.iter().find(|c| peer_of(&c.node, me) == Some(o.who_id)).map(|c| (c.id, c.name.clone()))
+                };
+                if let Some((chat, name)) = chat {
+                    self.write_by_itself(chat, &auto.text, &name, Some(o));
+                }
+            }
+        }
     }
 
     fn on_node(&self, obj: &Value, reset: bool) {
@@ -472,6 +648,8 @@ impl Core {
             let h = st.histories.entry(id).or_default();
             h.tag = tag;
             h.last = h.last.max(last);
+            st.unseen.remove(&id);
+            st.waiting.remove(&id);
             if let Some(c) = st.chats.iter_mut().find(|c| c.id == id) {
                 c.unread = false;
             }
@@ -579,7 +757,7 @@ impl Core {
                 Ok(SlowJob::Finances { kind, more }) => self.load_finances(kind, more),
                 Ok(SlowJob::Buyers) => {
                     if let Ok((items, _)) = self.api.orders(Side::Sales, None) {
-                        self.note_sales(&items);
+                        self.note_sales(&items, true);
                     }
                 }
                 Ok(SlowJob::Lots { force }) => {
@@ -609,7 +787,7 @@ impl Core {
         let msg = match self.api.orders(side, page.as_deref()) {
             Ok((items, next)) => {
                 if side == Side::Sales {
-                    self.note_sales(&items);
+                    self.note_sales(&items, !more);
                 }
                 let mut st = self.st();
                 let has_more = next.is_some();
@@ -644,9 +822,13 @@ impl Core {
         self.send(msg);
     }
 
-    fn note_sales(&self, items: &[Order]) {
+    /// Remembers sales. `newest` is the first page, where differences are news.
+    fn note_sales(&self, items: &[Order], newest: bool) {
+        let (paid, done);
         let buyers = {
             let mut st = self.st();
+            (paid, done) = if newest && st.sales_primed { changes(&st.sales, items) } else { (vec![], vec![]) };
+            st.sales_primed |= newest;
             for o in items.iter().filter(|o| o.who_id != 0) {
                 let slim =
                     Order { who_id: o.who_id, price: o.price, currency: o.currency.clone(), state: o.state, ..Order::default() };
@@ -654,6 +836,7 @@ impl Core {
             }
             buyers(&st.sales)
         };
+        self.on_orders(&paid, &done);
         self.send(ToUi::Buyers(buyers));
     }
 
@@ -742,6 +925,76 @@ impl Core {
         next.map_or(idle, |n| Duration::from_secs((n - now_unix()).clamp(5, 3600) as u64))
     }
 
+    // ---- updates ----
+
+    fn update_loop(&self, asked: &Receiver<()>) {
+        let mut wait = update::first_check();
+        let mut started = false;
+        loop {
+            let by_hand = match asked.recv_timeout(wait) {
+                Ok(()) => true,
+                Err(RecvTimeoutError::Timeout) => false,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            if !std::mem::replace(&mut started, true) {
+                update::clean();
+            }
+            wait = update::every();
+            if by_hand || self.cfg().auto_update {
+                self.look_for_update(by_hand);
+                self.install_update(false);
+            }
+        }
+    }
+
+    fn set_update(&self, u: Update) {
+        *self.update.lock().unwrap() = u.clone();
+        self.send(ToUi::Update(u));
+    }
+
+    fn look_for_update(&self, by_hand: bool) {
+        if by_hand {
+            self.set_update(Update::Checking);
+        }
+        let found = update::look().and_then(|r| {
+            let Some(r) = r else { return Ok(None) };
+            if self.ready.lock().unwrap().as_ref().is_none_or(|(v, _)| *v != r.version) {
+                self.set_update(Update::Loading(r.version.clone()));
+                let file = update::download(&r)?;
+                *self.ready.lock().unwrap() = Some((r.version.clone(), file));
+            }
+            Ok(Some(r.version))
+        });
+        self.set_update(match found {
+            Ok(Some(version)) => Update::Ready(version),
+            Ok(None) => Update::Latest,
+            // Being offline for a while is normal; only say so when asked.
+            Err(why) if by_hand => Update::Failed(why),
+            Err(_) => Update::Idle,
+        });
+    }
+
+    /// Starts the downloaded release, which closes this copy and takes its place.
+    /// By itself only while the window is closed, so nobody is interrupted.
+    fn install_update(&self, by_hand: bool) {
+        let Some((version, file)) = self.ready.lock().unwrap().clone() else { return };
+        let open = self.ui.lock().unwrap().is_some();
+        if !by_hand && (open || !self.cfg().auto_update) {
+            return;
+        }
+        if !update::may_try(&version) && !by_hand {
+            return;
+        }
+        let mut cmd = Command::new(file);
+        cmd.arg("--updated");
+        if !open {
+            cmd.arg("--tray");
+        }
+        if let Err(e) = cmd.spawn() {
+            self.set_update(Update::Failed(e.to_string()));
+        }
+    }
+
     // ---- the window process ----
 
     /// Opens the window, or brings it forward if it is already there.
@@ -809,6 +1062,7 @@ impl Core {
                     .into(),
                 });
             }
+            core.install_update(false);
             platform::trim_memory();
         });
     }
@@ -825,6 +1079,7 @@ impl Core {
         v.push(ToUi::Buyers(buyers(&st.sales)));
         v.push(ToUi::Chats(st.chats.clone()));
         v.push(ToUi::Raise { groups: st.groups.clone(), busy: false, error: None });
+        v.push(ToUi::Update(self.update.lock().unwrap().clone()));
         v
     }
 
@@ -862,9 +1117,11 @@ impl Core {
                     title: t("Test notification", "Тестове сповіщення").into(),
                     body: t("New messages will look like this.", "Так виглядатимуть нові повідомлення.").into(),
                 });
-                self.play_sound();
+                self.play_sound(false);
             }
-            FromUi::PlaySound => self.play_sound(),
+            FromUi::PlaySound => self.play_sound(false),
+            FromUi::CheckUpdate => drop(self.update_jobs.send(())),
+            FromUi::InstallUpdate => self.install_update(true),
             FromUi::Login(raw) => self.login(&raw),
             FromUi::Logout => {
                 config::forget_key();
@@ -923,7 +1180,22 @@ fn merge_chats(st: &mut State, mut fresh: Vec<Chat>, open: Option<i64>) -> Vec<C
             c.unread = false;
         }
         if st.primed && c.unread && c.last_id > before {
+            st.waiting.insert(c.id, now_unix());
             news.push(c.clone());
+        }
+        // Answered by the app but not yet seen by the user.
+        match st.unseen.get_mut(&c.id) {
+            Some(_) if open == Some(c.id) => drop(st.unseen.remove(&c.id)),
+            Some(at) if c.unread || *at == 0 || *at == c.last_id => {
+                *at = c.last_id;
+                c.unread = true;
+            }
+            // The user answered somewhere else.
+            Some(_) => drop(st.unseen.remove(&c.id)),
+            None => {}
+        }
+        if !c.unread {
+            st.waiting.remove(&c.id);
         }
     }
     st.primed = true;
@@ -932,6 +1204,14 @@ fn merge_chats(st: &mut State, mut fresh: Vec<Chat>, open: Option<i64>) -> Vec<C
     fresh.truncate(100);
     st.chats = fresh;
     news
+}
+
+/// Orders that appeared as paid, and orders that went from paid to closed.
+fn changes(before: &HashMap<String, Order>, now: &[Order]) -> (Vec<Order>, Vec<Order>) {
+    let was = |o: &Order| before.get(&o.id).map(|b| b.state);
+    let paid = now.iter().filter(|o| o.state == OrderState::Paid && was(o).is_none());
+    let done = now.iter().filter(|o| o.state == OrderState::Closed && was(o) == Some(OrderState::Paid));
+    (paid.cloned().collect(), done.cloned().collect())
 }
 
 fn read_image(path: &str) -> Result<(Vec<u8>, &'static str), Error> {
@@ -977,6 +1257,45 @@ mod tests {
         // A brand-new chat is news.
         assert_eq!(merge_chats(&mut st, vec![chat(9, 20, true)], None).len(), 1);
         assert_eq!(st.chats[0].id, 9);
+    }
+
+    #[test]
+    fn chats_the_app_answered_stay_unread() {
+        let mut st = State::default();
+        merge_chats(&mut st, vec![chat(1, 10, true)], None);
+        st.unseen.insert(1, 0);
+        // The app's own answer is the newest message now; FunPay says "read".
+        assert!(merge_chats(&mut st, vec![chat(1, 11, false)], None).is_empty());
+        assert!(st.chats[0].unread);
+        merge_chats(&mut st, vec![chat(1, 11, false)], None);
+        assert!(st.chats[0].unread);
+        // They write again, then the user answers from the phone.
+        assert_eq!(merge_chats(&mut st, vec![chat(1, 12, true)], None).len(), 1);
+        assert!(st.waiting.contains_key(&1));
+        merge_chats(&mut st, vec![chat(1, 13, false)], None);
+        assert!(!st.chats[0].unread && st.waiting.is_empty() && st.unseen.is_empty());
+        // Opening the chat in the app also settles it.
+        st.unseen.insert(1, 0);
+        merge_chats(&mut st, vec![chat(1, 14, false)], Some(1));
+        assert!(!st.chats[0].unread && st.unseen.is_empty());
+    }
+
+    #[test]
+    fn order_changes() {
+        let order = |id: &str, state| Order { id: id.into(), state, ..Order::default() };
+        let before: HashMap<_, _> = [order("A", OrderState::Paid), order("B", OrderState::Paid), order("C", OrderState::Closed)]
+            .map(|o| (o.id.clone(), o))
+            .into();
+        let now = [
+            order("N", OrderState::Paid),
+            order("A", OrderState::Closed),
+            order("B", OrderState::Refunded),
+            order("C", OrderState::Closed),
+            order("D", OrderState::Closed),
+        ];
+        let (paid, done) = changes(&before, &now);
+        assert_eq!(paid.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["N"]);
+        assert_eq!(done.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["A"]);
     }
 
     #[test]

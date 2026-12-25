@@ -2,6 +2,7 @@
 //! never enters this struct, so it can be sent to the window as is.
 use crate::theme::Theme;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +16,13 @@ pub enum Lang {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Template {
     pub name: String,
+    pub text: String,
+}
+
+/// A message the app sends by itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Auto {
+    pub on: bool,
     pub text: String,
 }
 
@@ -34,6 +42,26 @@ pub struct Config {
     /// A built-in sound name, `none`, or a path to a .wav/.mp3 file.
     pub sound: String,
     pub volume: f32,
+    /// A different sound for a new order; empty means the same one.
+    pub order_sound: String,
+    /// Remind about an unread chat after this many minutes; 0 is never.
+    pub remind_min: u32,
+    /// No sounds and reminders between these local hours.
+    pub quiet: bool,
+    pub quiet_hours: (u32, u32),
+    /// Ctrl+Alt+F opens the window from anywhere.
+    pub hotkey: bool,
+    /// Sent to someone who writes for the first time.
+    pub greet: Auto,
+    /// Sent when an order is paid.
+    pub on_paid: Auto,
+    /// Sent when the buyer confirms the order.
+    pub on_done: Auto,
+    pub auto_update: bool,
+    /// Chats kept at the top of the list.
+    pub pins: Vec<i64>,
+    /// The user's own notes, by chat.
+    pub notes: BTreeMap<i64, String>,
     pub auto_raise: bool,
     /// Sections the user excluded from raising.
     pub raise_skip: Vec<i64>,
@@ -60,6 +88,23 @@ impl Default for Config {
             notify_text: true,
             sound: "drop".into(),
             volume: 0.8,
+            order_sound: String::new(),
+            remind_min: 0,
+            quiet: false,
+            quiet_hours: (23, 8),
+            hotkey: false,
+            greet: Auto {
+                on: false, text: "Привіт, {name}! Повідомлення бачу, скоро відповім.".into()
+            },
+            on_paid: Auto {
+                on: false, text: "Дякую за замовлення {order}! Зараз усе підготую.".into()
+            },
+            on_done: Auto {
+                on: false, text: "Дякую, {name}! Якщо все сподобалося, залиште, будь ласка, відгук.".into()
+            },
+            auto_update: true,
+            pins: vec![],
+            notes: BTreeMap::new(),
             auto_raise: false,
             raise_skip: vec![],
             muted: vec![],
@@ -87,17 +132,23 @@ impl Config {
         if self.poll_secs.is_finite() { self.poll_secs.clamp(2.0, 30.0) } else { 4.0 }
     }
 
+    /// Whether sounds are off at this local hour.
+    pub fn quiet_at(&self, hour: u32) -> bool {
+        let (from, to) = self.quiet_hours;
+        self.quiet && if from <= to { (from..to).contains(&hour) } else { hour >= from || hour < to }
+    }
+
     pub fn active_theme(&self) -> Theme {
         Theme::presets().into_iter().chain(self.themes.iter().cloned()).find(|t| t.name == self.theme).unwrap_or_default()
     }
 
     pub fn load() -> Self {
-        std::fs::read(dir().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        read("config.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn save(&self) {
         if let Ok(json) = serde_json::to_vec_pretty(self) {
-            write_atomic("config.json", &json);
+            write("config.json", &json);
         }
     }
 
@@ -121,7 +172,7 @@ pub fn dir() -> PathBuf {
 }
 
 /// Writes next to the target and renames, so a crash never leaves half a file.
-fn write_atomic(name: &str, bytes: &[u8]) {
+pub fn write(name: &str, bytes: &[u8]) {
     let d = dir();
     let _ = std::fs::create_dir_all(&d);
     let tmp = d.join(format!("{name}.tmp"));
@@ -130,15 +181,19 @@ fn write_atomic(name: &str, bytes: &[u8]) {
     }
 }
 
+pub fn read(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(dir().join(name)).ok()
+}
+
 pub fn load_key() -> Option<String> {
-    let raw = std::fs::read(dir().join("session.dat")).ok()?;
+    let raw = read("session.dat")?;
     String::from_utf8(crate::platform::unprotect(&raw)?).ok().filter(|k| !k.is_empty())
 }
 
 pub fn save_key(key: &str) -> bool {
     match crate::platform::protect(key.as_bytes()) {
         Some(blob) => {
-            write_atomic("session.dat", &blob);
+            write("session.dat", &blob);
             true
         }
         None => false,
@@ -151,8 +206,29 @@ pub fn forget_key() {
 
 /// Deletes everything this program has saved.
 pub fn wipe() {
-    for name in ["session.dat", "config.json", "icon.png", "crash.log"] {
+    for name in ["session.dat", "config.json", "icon.png", "crash.log", "known.json", "update.json", "update/funpay-tray.exe"] {
         let _ = std::fs::remove_file(dir().join(name));
     }
+    let _ = std::fs::remove_dir(dir().join("update"));
     let _ = std::fs::remove_dir(dir());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours_may_cross_midnight() {
+        let night = Config { quiet: true, quiet_hours: (23, 8), ..Config::default() };
+        assert!(night.quiet_at(23) && night.quiet_at(0) && night.quiet_at(7) && !night.quiet_at(8) && !night.quiet_at(22));
+        let day = Config { quiet: true, quiet_hours: (9, 17), ..Config::default() };
+        assert!(day.quiet_at(9) && !day.quiet_at(17) && !day.quiet_at(3));
+        assert!(!Config { quiet: false, ..night }.quiet_at(0));
+    }
+
+    #[test]
+    fn older_settings_still_load() {
+        let old: Config = serde_json::from_str(r#"{"poll_secs": 6.0, "muted": [5], "lang": "English"}"#).unwrap();
+        assert_eq!((old.poll_secs, old.muted, old.auto_update), (6.0, vec![5], true));
+    }
 }
