@@ -7,6 +7,14 @@ fn main() {
     println!("cargo:rerun-if-changed=src/iconart.rs");
     #[cfg(windows)]
     windows_icon();
+    // The tray service never draws a window. Loading these libraries only when
+    // they are first called keeps them, and what they pull in, out of its memory.
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc") {
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        for dll in ["opengl32", "comdlg32", "dwmapi", "winmm", "imm32", "uxtheme"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
+        }
+    }
 }
 
 #[cfg(windows)]

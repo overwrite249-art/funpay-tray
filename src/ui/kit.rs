@@ -528,6 +528,29 @@ pub struct Images {
 }
 
 const MAX_IMAGES: usize = 90;
+/// Pictures live in graphics memory, which on small PCs is ordinary memory.
+const MAX_IMAGE_BYTES: usize = 24 * 1024 * 1024;
+
+/// Which pictures to drop, longest unused first: `(last used, bytes, address)`.
+/// What was on screen a moment ago always stays.
+fn surplus(old: &mut Vec<(u64, usize, String)>, now: u64) -> Vec<String> {
+    let mut bytes: usize = old.iter().map(|o| o.1).sum();
+    let mut count = old.len();
+    if bytes <= MAX_IMAGE_BYTES && count <= MAX_IMAGES {
+        return vec![];
+    }
+    old.sort_unstable();
+    let mut out = Vec::new();
+    for (used, size, url) in old.drain(..) {
+        if used + 3 >= now || (bytes <= MAX_IMAGE_BYTES * 2 / 3 && count <= MAX_IMAGES * 2 / 3) {
+            break;
+        }
+        bytes -= size;
+        count -= 1;
+        out.push(url);
+    }
+    out
+}
 
 impl Images {
     pub fn new(ctx: &Context) -> Self {
@@ -558,13 +581,15 @@ impl Images {
             };
             self.slots.insert(url, slot);
         }
-        if self.slots.len() > MAX_IMAGES {
-            let mut ages: Vec<u64> =
-                self.slots.values().filter_map(|s| if let Slot::Ready { used, .. } = s { Some(*used) } else { None }).collect();
-            ages.sort_unstable();
-            if let Some(&cut) = ages.get(ages.len() / 3) {
-                self.slots.retain(|_, s| !matches!(s, Slot::Ready { used, .. } if *used <= cut));
-            }
+        let mut old: Vec<(u64, usize, String)> = self
+            .slots
+            .iter()
+            .filter_map(
+                |(url, s)| if let Slot::Ready { tex, used } = s { Some((*used, tex.byte_size(), url.clone())) } else { None },
+            )
+            .collect();
+        for url in surplus(&mut old, ctx.cumulative_frame_nr()) {
+            self.slots.remove(&url);
         }
     }
 
@@ -655,7 +680,19 @@ pub fn face(ui: &Ui, t: &Theme, images: &mut Images, url: &str, name: &str, rect
 
 #[cfg(test)]
 mod tests {
-    use super::trusted_host;
+    use super::*;
+
+    #[test]
+    fn old_pictures_make_room() {
+        const MB: usize = 1024 * 1024;
+        let pic = |used: u64, mb: usize| (used, mb * MB, used.to_string());
+        assert!(surplus(&mut vec![pic(1, 10), pic(2, 10)], 100).is_empty());
+        // 30 MB is too much: the oldest go until 16 MB are left.
+        assert_eq!(surplus(&mut vec![pic(3, 10), pic(1, 10), pic(2, 10)], 100), ["1", "2"]);
+        // Everything is on screen right now.
+        assert!(surplus(&mut vec![pic(98, 20), pic(99, 20)], 100).is_empty());
+        assert_eq!(surplus(&mut (1..=91).map(|i| pic(i, 0)).collect(), 200).len(), 31);
+    }
 
     #[test]
     fn only_funpay_hosts_serve_images() {
