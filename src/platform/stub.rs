@@ -34,6 +34,9 @@ pub fn play_sound(name: &str, volume: f32) {
 pub fn refresh_tray() {}
 pub fn allow_foreground(_pid: u32) {}
 pub fn trim_memory() {}
+pub fn work_area() -> Option<[f32; 4]> {
+    None
+}
 pub fn is_foreground(_pid: u32) -> Option<bool> {
     None
 }
