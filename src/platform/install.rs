@@ -144,7 +144,7 @@ fn register(exe: &Path, first: bool, bytes: usize) {
 
 /// Installs or updates, then starts the installed copy. `true` means that copy
 /// has taken over; `false` means this one should carry on where it is.
-pub fn install(hidden: bool) -> bool {
+pub fn install(hidden: bool, updated: bool) -> bool {
     if cfg!(debug_assertions) {
         return false;
     }
@@ -163,25 +163,27 @@ pub fn install(hidden: bool) -> bool {
             let written = std::fs::create_dir_all(&home).is_ok() && std::fs::write(&next, &new).is_ok();
             if !written || !retry(|| std::fs::rename(&next, &exe).is_ok()) {
                 let _ = std::fs::remove_file(&next);
-                return false;
+                // The old copy was closed for this, so bring it back.
+                return !first && start(&exe, false, hidden, false);
             }
         }
         register(&exe, first, new.len());
     }
-    let mut cmd = Command::new(&exe);
-    if first {
-        cmd.arg("--installed");
-    }
-    if hidden {
-        cmd.arg("--tray");
-    }
-    match cmd.spawn() {
-        Ok(child) => {
-            allow_foreground(child.id());
-            true
+    start(&exe, first, hidden, updated)
+}
+
+fn start(exe: &Path, first: bool, hidden: bool, updated: bool) -> bool {
+    let mut cmd = Command::new(exe);
+    for (on, flag) in [(first, "--installed"), (hidden, "--tray"), (updated && !first, "--updated")] {
+        if on {
+            cmd.arg(flag);
         }
-        Err(_) => false,
     }
+    let child = cmd.spawn();
+    if let Ok(c) = &child {
+        allow_foreground(c.id());
+    }
+    child.is_ok()
 }
 
 /// Started from Windows' list of apps.

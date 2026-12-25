@@ -55,7 +55,20 @@ pub fn pick_file(what: Pick, _owner: isize) -> Option<String> {
     std::env::var(format!("FUNPAY_TRAY_PICK_{what:?}").to_uppercase()).ok()
 }
 
-pub fn install(_hidden: bool) -> bool {
+/// Test scripts choose the hour.
+pub fn local_hour() -> u32 {
+    std::env::var("FUNPAY_TRAY_HOUR").ok().and_then(|h| h.parse().ok()).unwrap_or(12)
+}
+
+pub fn sha256(data: &[u8]) -> Option<String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new("sha256sum").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+    c.stdin.take()?.write_all(data).ok()?;
+    Some(String::from_utf8(c.wait_with_output().ok()?.stdout).ok()?.get(..64)?.to_owned())
+}
+
+pub fn install(_hidden: bool, _updated: bool) -> bool {
     false
 }
 pub fn uninstall(_quiet: bool) {}

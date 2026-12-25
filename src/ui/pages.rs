@@ -325,6 +325,13 @@ impl App {
             kit::check(
                 ui,
                 &th,
+                &mut self.cfg.hotkey,
+                t("Open the window with Ctrl+Alt+F from anywhere", "Відкривати вікно клавішами Ctrl+Alt+F звідусіль"),
+                "",
+            );
+            kit::check(
+                ui,
+                &th,
                 &mut self.cfg.ranks,
                 t("Color buyers by their number of orders", "Фарбувати покупців за кількістю замовлень"),
                 "",
@@ -365,7 +372,9 @@ impl App {
                 ),
             );
             self.alert_settings(ui);
+            self.auto_settings(ui);
             self.template_settings(ui);
+            self.update_settings(ui);
             self.account_settings(ui);
         });
     }
@@ -414,6 +423,18 @@ impl App {
                         tell(&FromUi::PlaySound);
                     }
                 });
+                kit::row(ui, &th, t("Sound for a new order", "Звук нового замовлення"), |ui| {
+                    let label = crate::sound::BUILT_IN
+                        .iter()
+                        .find(|b| b.0 == self.cfg.order_sound)
+                        .map_or(t("The same", "Такий самий"), |b| t(b.1, b.2));
+                    egui::ComboBox::from_id_salt("order-sound").width(150.0).selected_text(label).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cfg.order_sound, String::new(), t("The same", "Такий самий"));
+                        for (key, en, uk) in crate::sound::BUILT_IN {
+                            ui.selectable_value(&mut self.cfg.order_sound, key.to_owned(), t(en, uk));
+                        }
+                    });
+                });
                 kit::row(ui, &th, t("Volume", "Гучність"), |ui| {
                     let r = ui.add(
                         egui::Slider::new(&mut self.cfg.volume, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
@@ -423,6 +444,24 @@ impl App {
                         tell(&FromUi::PlaySound);
                     }
                 });
+                kit::row(ui, &th, t("Remind if I haven't read it", "Нагадати, якщо не прочитано"), |ui| {
+                    let (never, min) = (t("Never", "Ніколи"), t("min", "хв"));
+                    let names = [5, 15, 30].map(|n| format!("{n} {min}"));
+                    let items = [(0, never), (5, names[0].as_str()), (15, names[1].as_str()), (30, names[2].as_str())];
+                    kit::choices(ui, &th, &mut self.cfg.remind_min, &items);
+                });
+                ui.horizontal(|ui| {
+                    kit::check(ui, &th, &mut self.cfg.quiet, t("Quiet hours, no sound", "Тихі години, без звуку"), "");
+                });
+                if self.cfg.quiet {
+                    kit::row(ui, &th, t("From and until", "Від і до"), |ui| {
+                        ui.spacing_mut().slider_width = 110.0;
+                        for hour in [&mut self.cfg.quiet_hours.0, &mut self.cfg.quiet_hours.1] {
+                            ui.add(egui::Slider::new(hour, 0..=23).custom_formatter(|v, _| format!("{v:.0}:00")));
+                            ui.add_space(8.0);
+                        }
+                    });
+                }
                 ui.add_space(2.0);
                 if kit::button(ui, &th, t("Try it", "Перевірити"), false).clicked() {
                     self.flush_cfg();
@@ -430,6 +469,79 @@ impl App {
                 }
             },
         );
+    }
+
+    fn auto_settings(&mut self, ui: &mut Ui) {
+        let th = self.theme.clone();
+        kit::section(ui, &th, t("Messages the app sends by itself", "Автоматичні повідомлення"), |ui| {
+            kit::muted(
+                ui,
+                &th,
+                t(
+                    "Sent in your name while the app runs. The chat stays unread for you. {name} is the buyer, {order} the order number, {item} the item.",
+                    "Надсилаються від вашого імені, поки застосунок працює. Чат лишається для вас непрочитаним. {name}: ім'я покупця, {order}: номер замовлення, {item}: товар.",
+                ),
+            );
+            for (auto, label, note) in [
+                (
+                    &mut self.cfg.greet,
+                    t("When someone writes for the first time", "Коли хтось пише вперше"),
+                    t("Each person gets it only once.", "Кожна людина отримає його лише раз."),
+                ),
+                (&mut self.cfg.on_paid, t("When an order is paid", "Коли оплатили замовлення"), ""),
+                (&mut self.cfg.on_done, t("When the buyer confirms the order", "Коли покупець підтвердив замовлення"), ""),
+            ] {
+                kit::check(ui, &th, &mut auto.on, label, note);
+                if auto.on {
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        let w = ui.available_width() - 40.0;
+                        ui.push_id(label, |ui| kit::field(ui, &th, &mut auto.text, t("Text", "Текст"), w));
+                    });
+                }
+            }
+        });
+    }
+
+    fn update_settings(&mut self, ui: &mut Ui) {
+        let th = self.theme.clone();
+        kit::section(ui, &th, t("Updates", "Оновлення"), |ui| {
+            kit::check(
+                ui,
+                &th,
+                &mut self.cfg.auto_update,
+                t("Update by itself", "Оновлювати автоматично"),
+                t(
+                    "Looks for a new version on GitHub every 6 hours and installs it while this window is closed.",
+                    "Шукає нову версію на GitHub кожні 6 годин і встановлює її, поки це вікно закрите.",
+                ),
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let busy = matches!(self.update, Update::Checking | Update::Loading(_));
+                ui.add_enabled_ui(!busy, |ui| {
+                    if matches!(self.update, Update::Ready(_)) {
+                        if kit::button(ui, &th, t("Update now", "Оновити зараз"), true).clicked() {
+                            self.flush_cfg();
+                            tell(&FromUi::InstallUpdate);
+                        }
+                    } else if kit::button(ui, &th, t("Check now", "Перевірити зараз"), false).clicked() {
+                        self.update = Update::Checking;
+                        tell(&FromUi::CheckUpdate);
+                    }
+                });
+                let mine = env!("CARGO_PKG_VERSION");
+                let text = match &self.update {
+                    Update::Idle => format!("{} {mine}", t("You have version", "У вас версія")),
+                    Update::Checking => t("Checking…", "Перевіряємо…").to_owned(),
+                    Update::Latest => format!("{} {mine}", t("You have the latest version,", "У вас найновіша версія,")),
+                    Update::Loading(v) => format!("{} {v}…", t("Downloading", "Завантажуємо")),
+                    Update::Ready(v) => format!("{} {v}", t("Ready to install:", "Готова до встановлення:")),
+                    Update::Failed(why) => format!("{}: {why}", t("Couldn't update", "Не вдалося оновити")),
+                };
+                kit::muted(ui, &th, &text);
+            });
+        });
     }
 
     fn template_settings(&mut self, ui: &mut Ui) {
