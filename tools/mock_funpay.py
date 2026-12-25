@@ -181,9 +181,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         assert "Cookie" not in self.headers, "the key must not leave funpay.com"
         version, data = state["release"] or ("0.0.1", b"old")
         if what == "latest":
-            name = "funpay-tray.exe"
-            return self.reply({"tag_name": f"v{version}", "draft": False, "prerelease": False, "assets": [
-                {"name": name, "browser_download_url": f"http://127.0.0.1:{self.server.server_port}/updates/{name}", "digest": f"sha256:{hashlib.sha256(data).hexdigest()}"}]})
+            return self.reply("", 302, headers=[("Location", f"http://127.0.0.1:{self.server.server_port}/updates/tag/v{version}")])
+        assert what.startswith(f"download/v{version}/funpay-tray.exe"), what
+        if what.endswith(".sha256"):
+            return self.reply(f"{hashlib.sha256(data).hexdigest()} *funpay-tray.exe\n", kind="application/octet-stream")
         state["log"].append("GET update file")
         self.reply(data, kind="application/octet-stream")
 
