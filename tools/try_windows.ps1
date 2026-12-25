@@ -1,5 +1,6 @@
 # Starts the app against tools/mock_funpay.py and checks what only Windows can show:
-# the tray service, the window, the encrypted key, autostart, notifications and memory use.
+# installing, the tray service, the window, pasting, the encrypted key, notifications, memory
+# use, updating and uninstalling. It changes the current user's setup, so it is meant for CI.
 param([string]$Exe)
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path $Exe).Path
@@ -28,43 +29,63 @@ function Need($ok, $what) {
     if ($ok) { "ok    $what" } else { "FAIL  $what"; $script:bad = $true }
 }
 function Mock($path) { (Invoke-WebRequest "http://127.0.0.1:8099/mock/$path" -UseBasicParsing).Content }
-function Windows() { , @(Get-Process funpay-tray -ErrorAction SilentlyContinue | Where-Object Id -ne $service.Id) }
+function Running() { @(Get-CimInstance Win32_Process -Filter "Name='funpay-tray.exe'") }
+function Windows() { , @(Running | Where-Object CommandLine -match '--ui' | ForEach-Object { Get-Process -Id $_.ProcessId }) }
+function Service() { Running | Where-Object CommandLine -notmatch '--ui' | Select-Object -First 1 | ForEach-Object { Get-Process -Id $_.ProcessId } }
+function Click($x, $y) {
+    [Native.Win]::SetCursorPos($x, $y) | Out-Null
+    [Native.Win]::mouse_event(2, 0, 0, 0, 0); [Native.Win]::mouse_event(4, 0, 0, 0, 0)
+}
+function Frame($p) {
+    $r = New-Object Native.Win+RECT
+    [Native.Win]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+    [Native.Win]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+    $r
+}
 function Memory($p) { $p.Refresh(); '{0:n1} MB private, {1:n1} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB) }
 
 # GitHub's machines have no graphics card. Mesa draws in software, only for this trial.
 $mesa = 'https://github.com/pal1000/mesa-dist-win/releases/download/24.2.7/mesa3d-24.2.7-release-msvc.7z'
 Invoke-WebRequest $mesa -OutFile "$env:TEMP\mesa.7z"
-7z e "$env:TEMP\mesa.7z" -o"$(Split-Path $Exe)" 'x64\opengl32.dll' 'x64\libgallium_wgl.dll' 'x64\libglapi.dll' -y | Out-Null
+$place = "$env:LOCALAPPDATA\Programs\FunPay Tray"
+$installed = "$place\funpay-tray.exe"
+$links = "$([Environment]::GetFolderPath('Programs'))\FunPay Tray.lnk", "$([Environment]::GetFolderPath('Desktop'))\FunPay Tray.lnk"
+$entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FunPayTray'
+foreach ($dir in (Split-Path $Exe), $place) {
+    7z e "$env:TEMP\mesa.7z" -o"$dir" 'x64\opengl32.dll' 'x64\libgallium_wgl.dll' 'x64\libglapi.dll' -y | Out-Null
+}
 $env:GALLIUM_DRIVER = 'llvmpipe'
 
 # Clear the machine's own windows out of the pictures.
 (New-Object -ComObject Shell.Application).MinimizeAll()
 $mock = Start-Process python -ArgumentList 'tools/mock_funpay.py', '8099' -PassThru -WindowStyle Hidden
 Start-Sleep 3
-$service = Start-Process $Exe -PassThru
-Start-Sleep 8
+Start-Process $Exe
+Start-Sleep 10
+$service = Service
 $window = Windows
-Need ($window.Count -eq 1) 'the window process starts'
-Need (-not $service.HasExited) 'the tray service runs'
 Shot 'sign-in'
+Need ($window.Count -eq 1) 'the window process starts'
+Need ($service.Path -eq $installed) 'it installs itself and runs from there'
+$shell = New-Object -ComObject WScript.Shell
+foreach ($link in $links) { Need ((Test-Path $link) -and $shell.CreateShortcut($link).TargetPath -eq $installed) "shortcut: $link" }
+Need ((Get-ItemProperty $entry).DisplayName -eq 'FunPay Tray') "it is in Windows' list of apps, version $((Get-ItemProperty $entry).DisplayVersion)"
 if ($window.Count -ne 1) { exit 1 }
 
-# Sign in the way a person does: click the field, paste, Enter.
-$h = $window[0].MainWindowHandle
-$r = New-Object Native.Win+RECT
-[Native.Win]::SetForegroundWindow($h) | Out-Null
-[Native.Win]::GetWindowRect($h, [ref]$r) | Out-Null
-[Native.Win]::SetCursorPos($r.Left + 170, $r.Top + 282) | Out-Null
-[Native.Win]::mouse_event(2, 0, 0, 0, 0); [Native.Win]::mouse_event(4, 0, 0, 0, 0)
+# Sign in the way a person does: copy the key, press the Paste button, Enter.
+Set-Clipboard 'golden_key=testkey1234;'
+$r = Frame $window[0]
+Click ($r.Left + 384) ($r.Top + 276)
 Start-Sleep 1
-[System.Windows.Forms.SendKeys]::SendWait('testkey1234{ENTER}')
+Shot 'key-pasted'
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 Start-Sleep 7
 Shot 'signed-in'
 Need ((Mock 'log') -match 'POST runner') 'it signs in and polls'
 $key = "$out\data\FunPayTray\session.dat"
 Need ((Test-Path $key) -and -not ((Get-Content $key -Raw) -match 'testkey')) 'the key on disk is encrypted'
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-Need ((Get-ItemProperty $run).FunPayTray -match '--tray') 'it starts with Windows'
+Need ((Get-ItemProperty $run).FunPayTray -eq "`"$installed`" --tray") 'it starts with Windows'
 "      service: $(Memory $service)"
 "      window:  $(Memory $window[0])"
 
@@ -93,28 +114,48 @@ foreach ($k in (0x5B, 0), (0x4E, 0), (0x4E, 2), (0x5B, 2)) { [Native.Win]::keybd
 Start-Sleep 3
 Shot 'notification-center'
 # Click the newest one: it should open that conversation.
-[Native.Win]::SetCursorPos(834, 278) | Out-Null
-[Native.Win]::mouse_event(2, 0, 0, 0, 0); [Native.Win]::mouse_event(4, 0, 0, 0, 0)
+Click 834 278
 Start-Sleep 6
-Shot 'notification-clicked'
 $window = Windows
 Need ($window.Count -eq 1) 'clicking a notification opens the window'
-if ($window.Count -eq 1) { $window[0].CloseMainWindow() | Out-Null; Start-Sleep 4 }
+if ($window.Count -eq 1) {
+    # Ctrl+V into the message box of that conversation, then send.
+    Set-Clipboard 'pasted with Ctrl+V'
+    $r = Frame $window[0]
+    Click ($r.Left + 395) ($r.Bottom - 36)
+    Start-Sleep 1
+    [System.Windows.Forms.SendKeys]::SendWait('^v'); Start-Sleep 1
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
+    Shot 'message-pasted'
+    Need ((Mock 'log') -match 'pasted with Ctrl\+V') 'pasting into a message and sending it'
+    $window[0].CloseMainWindow() | Out-Null; Start-Sleep 4
+}
 
-# A second start only brings the first one forward.
-$again = Start-Process $Exe -PassThru
+# The desktop shortcut only brings the running copy forward.
+Start-Process $links[1]
 Start-Sleep 6
-Need ($again.HasExited) 'a second copy does not stay'
-Need ((Windows).Count -eq 1) 'it opens the window of the first one'
+Need ((Service).Id -eq $service.Id -and (Running).Count -eq 2) 'the shortcut opens the window of the running copy'
 Shot 'reopened'
 
-[Native.Win]::PostMessage([Native.Win]::FindWindow('FunPayTrayWindow', $null), 0x10, 0, 0) | Out-Null
-Start-Sleep 4
-Stop-Process $mock -Force
+# A different build replaces the installed one, even while it is running.
+$update = "$(Split-Path $Exe)\update.exe"
+Copy-Item $Exe $update
+Add-Content $update -Value ([byte[]](0)) -AsByteStream
+Start-Process $update
+Start-Sleep 14
+Shot 'updated'
+Need ((Get-FileHash $installed).Hash -eq (Get-FileHash $update).Hash) 'a newer download updates the installed copy'
+Need ((Service) -and (Service).Id -ne $service.Id -and (Windows).Count -eq 1) 'the updated copy is running'
+
 if (Test-Path "$out\data\FunPayTray\crash.log") { Get-Content "$out\data\FunPayTray\crash.log"; $bad = $true }
 Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue |
     Where-Object Message -match 'funpay' | ForEach-Object { $_.Message; $bad = $true }
+Start-Process $installed '--uninstall', '--quiet'
+Start-Sleep 10
+Need (-not (Test-Path $installed) -and (Running).Count -eq 0) 'uninstalling removes the program'
+Need (-not ($links | Where-Object { Test-Path $_ }) -and -not (Test-Path $entry)) 'and its shortcuts and list entry'
+Need (-not (Get-ItemProperty $run).FunPayTray -and -not (Test-Path $key)) 'and the autostart entry and saved key'
+Stop-Process $mock -Force
 Get-Process funpay-tray -ErrorAction SilentlyContinue | Stop-Process -Force
-Remove-ItemProperty $run FunPayTray -ErrorAction SilentlyContinue
-Remove-Item "$out\data" -Recurse -Force
+Remove-Item "$out\data" -Recurse -Force -ErrorAction SilentlyContinue
 if ($bad) { exit 1 }
