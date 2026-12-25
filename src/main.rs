@@ -51,6 +51,9 @@ fn main() {
         return;
     }
     let core = core::Core::start();
+    if has("--installed") {
+        core.set_up_autostart();
+    }
     if core.stay_online() {
         platform::set_autostart(true);
     }
