@@ -1,0 +1,63 @@
+name: update check
+
+# Builds this code as version 0.0.1, runs it, and waits for it to replace itself
+# with the real latest release. Run it by hand from the Actions tab.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust
+        id: rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+
+      - name: Build an old version
+        shell: bash
+        run: |
+          sed -i '0,/^version = ".*"/s//version = "0.0.1"/' Cargo.toml
+          cargo build --release
+
+      - name: Let it update itself
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern 'funpay-tray.exe' --dir latest
+          $want = (Get-FileHash latest/funpay-tray.exe).Hash
+          $installed = "$env:LOCALAPPDATA\Programs\FunPay Tray\funpay-tray.exe"
+          $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FunPayTray'
+          Start-Process target/release/funpay-tray.exe '--tray'
+          Start-Sleep 10
+          "installed: $((Get-ItemProperty $entry).DisplayVersion)"
+          foreach ($i in 1..24) {
+            Start-Sleep 10
+            if ((Get-FileHash $installed -ErrorAction SilentlyContinue).Hash -eq $want) { break }
+          }
+          Start-Sleep 5
+          $now = (Get-ItemProperty $entry).DisplayVersion
+          $running = Get-CimInstance Win32_Process -Filter "Name='funpay-tray.exe'"
+          "after about $($i * 10) seconds: $now"
+          $running | ForEach-Object { "running: $($_.CommandLine)" }
+          if ((Get-FileHash $installed).Hash -ne $want -or -not $running) { throw 'it did not update itself' }
+          Start-Process $installed '--uninstall', '--quiet' -Wait
