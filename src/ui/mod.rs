@@ -79,10 +79,15 @@ struct Thread {
     anchor: Option<f32>,
     scroll_to: Option<f32>,
     to_bottom: bool,
+    /// Heights of messages as last drawn, so those out of sight can be skipped.
+    heights: HashMap<i64, f32>,
+    /// The width and theme those heights belong to.
+    heights_for: (u32, usize),
 }
 
 impl Thread {
     fn merge(&mut self, me: i64, new: Vec<Msg>, reset: bool) {
+        self.heights.clear();
         if reset {
             self.msgs.retain(|m| m.id < 0);
         }
@@ -178,6 +183,7 @@ pub struct App {
     picks: (Sender<Picked>, Receiver<Picked>),
     hwnd: isize,
     focused: bool,
+    minimized: bool,
     size: Vec2,
 }
 
@@ -248,6 +254,7 @@ impl App {
             picks: channel(),
             hwnd: native_handle(cc),
             focused: false,
+            minimized: false,
             size: vec2(cfg.window[0], cfg.window[1]),
             cfg,
         }
@@ -809,6 +816,11 @@ impl eframe::App for App {
             }
         }
         let focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if minimized && !self.minimized {
+            platform::trim_memory();
+        }
+        self.minimized = minimized;
         if focused != self.focused {
             self.focused = focused;
             tell(&FromUi::Focus(focused));

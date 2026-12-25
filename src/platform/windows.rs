@@ -518,8 +518,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return LRESULT(1);
         }
         WM_TIMER if wp.0 == TRIM_TIMER => unsafe {
-            let _ = KillTimer(Some(hwnd), TRIM_TIMER);
             trim_memory();
+            SetTimer(Some(hwnd), TRIM_TIMER, 10 * 60 * 1000, None);
         },
         WM_DESTROY => unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data());
