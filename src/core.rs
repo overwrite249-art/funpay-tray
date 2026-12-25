@@ -183,6 +183,17 @@ impl Core {
         self.cfg().stay_online
     }
 
+    /// Starting with Windows is on by default, but only switched on once: after
+    /// that it is the user's choice.
+    pub fn set_up_autostart(&self) {
+        if !self.cfg().online_set_up {
+            self.change_cfg(|c| {
+                c.online_set_up = true;
+                c.stay_online = true;
+            });
+        }
+    }
+
     pub fn change_cfg(&self, f: impl FnOnce(&mut Config)) {
         let mut new = self.cfg().clone();
         f(&mut new);
@@ -330,12 +341,7 @@ impl Core {
             // Worth a try, but not worth going offline over.
             let _ = self.api.set_language(if crate::i18n::is_ukrainian() { "uk" } else { "en" });
         }
-        if !self.cfg().online_set_up {
-            self.change_cfg(|c| {
-                c.online_set_up = true;
-                c.stay_online = true;
-            });
-        }
+        self.set_up_autostart();
         if self.st().sales.is_empty() {
             let _ = self.slow_jobs.send(SlowJob::Buyers);
         }
