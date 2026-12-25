@@ -7,8 +7,14 @@ Sign in with the key `testkey1234`. The app honours FUNPAY_TRAY_BASE only in
 debug builds and with `--features mock`. Extra paths for scripts:
   /mock/incoming?chat=101&text=hi   a buyer writes
   /mock/fail?mode=429|403|500|off   break every request
+  /mock/stranger?name=New&text=hi   someone writes for the first time
+  /mock/order?buyer=42&id=NEW00001  a buyer pays for an order
+  /mock/confirm?id=NEW00001         the buyer confirms it
+  /mock/update?version=9.9.9&file=x.exe   a new release of the app; it asks for
+                                    these at FUNPAY_TRAY_UPDATES=http://127.0.0.1:8099/updates
   /mock/log                         what the app asked for
 """
+import hashlib
 import http.server
 import json
 import sys
@@ -19,7 +25,7 @@ from html import escape
 
 ME, KEY, CSRF = 7, "testkey1234", "csrf-token-1"
 lock = threading.Lock()
-state = {"mode": "off", "log": [], "msg": 1000, "raised": {}, "posts": []}
+state = {"mode": "off", "log": [], "msg": 1000, "raised": {}, "posts": [], "orders": [], "orders_tag": 1, "release": None}
 
 PEOPLE = {
     101: (42, "Marta_K", ["Привіт! Золото ще є в наявності?", "Так, до 50 000. Скільки потрібно?", "20 000, сервер Kazzak",
@@ -87,6 +93,12 @@ def orders_page():
     goods = [("20 000 золота, Kazzak, EU", "World of Warcraft, Золото"), ("Steam key, Hollow Knight, region free", "Steam, Ключі"),
              ("Прокачка персонажа 60-70", "World of Warcraft, Послуги"), ("Discord Nitro, 1 month", "Discord, Nitro")]
     rows = []
+    names = {uid: name for uid, name, _ in PEOPLE.values()}
+    for o in reversed(state["orders"]):
+        rows.append(f'<a href="https://funpay.com/orders/{o["id"]}/" class="tc-item {"info" if o["open"] else ""}"><div class="tc-date"><div class="tc-date-time">сьогодні, 21:00</div></div>'
+                    f'<div class="tc-order">#{o["id"]}</div><div class="order-desc"><div>Discord Nitro, 1 month</div><div class="text-muted">Discord, Nitro</div></div>'
+                    f'<div class="tc-user"><div class="media-user-name"><span data-href="https://funpay.com/users/{o["buyer"]}/">{names[o["buyer"]]}</span></div></div>'
+                    f'<div class="tc-price">310.00 <span class="unit">₴</span></div></a>')
     for i in range(42):
         day = i // 3
         when = ["сьогодні", "вчора"][day] if day < 2 else f"{25 - day} грудня"
@@ -132,6 +144,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with lock:
             if path.startswith("mock/"):
                 return self.mock(path[5:], q)
+            if path.startswith("updates/"):
+                return self.updates(path[8:])
             state["log"].append(f"{self.command} {path}")
             if state["mode"] != "off":
                 return self.reply("busy", int(state["mode"]), "text/plain")
@@ -146,10 +160,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             add(int(q["chat"]), chats[int(q["chat"])]["uid"], q["text"])
         elif what == "fail":
             state["mode"] = q["mode"]
+        elif what == "stranger":
+            cid, uid = 200 + len(chats), 300 + len(chats)
+            chats[cid] = {"uid": uid, "name": q["name"], "log": [], "read": 0}
+            add(cid, uid, q["text"])
+        elif what == "order":
+            state["orders"].append({"id": q["id"], "buyer": int(q["buyer"]), "open": True})
+            state["orders_tag"] += 1
+        elif what == "confirm":
+            next(o for o in state["orders"] if o["id"] == q["id"])["open"] = False
+            state["orders_tag"] += 1
+        elif what == "update":
+            state["release"] = (q["version"], open(q["file"], "rb").read())
         elif what == "log":
             log, state["log"] = state["log"], []
             return self.reply({"log": log, "posts": state["posts"]})
         self.reply({"ok": True})
+
+    def updates(self, what):
+        assert "Cookie" not in self.headers, "the key must not leave funpay.com"
+        version, data = state["release"] or ("0.0.1", b"old")
+        if what == "latest":
+            name = "funpay-tray.exe"
+            return self.reply({"tag_name": f"v{version}", "draft": False, "prerelease": False, "assets": [
+                {"name": name, "browser_download_url": f"http://127.0.0.1:{self.server.server_port}/updates/{name}", "digest": f"sha256:{hashlib.sha256(data).hexdigest()}"}]})
+        state["log"].append("GET update file")
+        self.reply(data, kind="application/octet-stream")
 
     def route(self, path, q, body, cookies):
         if path == "" and "setlocale" in q:
@@ -228,8 +264,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 tag = f"b{state['msg']}-{sum(c['read'] for c in chats.values())}"
                 if o["tag"] != tag:
                     out.append({"type": o["type"], "id": ME, "tag": tag, "data": {"counter": 1, "html": bookmarks()}})
-            elif o["type"] == "orders_counters" and o["tag"] != "o1":
-                out.append({"type": o["type"], "id": ME, "tag": "o1", "data": {"buyer": 0, "seller": 2}})
+            elif o["type"] == "orders_counters" and o["tag"] != f"o{state['orders_tag']}":
+                out.append({"type": o["type"], "id": ME, "tag": f"o{state['orders_tag']}", "data": {"buyer": 0, "seller": 2}})
             elif o["type"] == "c-p-u" and o["tag"] != "v1":
                 out.append({"type": o["type"], "id": o["id"], "tag": "v1", "data": {"html": {"desktop": '<a href="https://funpay.com/lots/offer?id=555">Золото, Kazzak (EU)</a>'}}})
             elif o["type"] == "chat_node":
