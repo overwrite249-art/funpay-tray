@@ -1,2 +1,84 @@
-# funpay-tray
-Неофіційний нативний клієнт FunPay для Windows на Rust: трей, сповіщення, фінанси, теми
+# FunPay Tray
+
+Неофіційний клієнт [FunPay](https://funpay.com) для Windows, повністю на Rust. Живе в треї, показує сповіщення про нові
+повідомлення і тримає вас онлайн. Без браузера й WebView всередині.
+
+*(English below.)*
+
+## Що вміє
+
+- **Повідомлення**: чати, історія, надсилання тексту й зображень, що зараз дивиться покупець.
+- **Сповіщення Windows зі звуком**, коли ви не в застосунку. Відповісти можна просто зі сповіщення.
+- **Продажі, Покупки, Фінанси**: таблиці як на сайті, суми за день, тиждень і місяць, експорт у CSV.
+- **Онлайн, поки ПК увімкнено**: запуск разом із Windows, прихований у треї, перепідключення після сну.
+- **Автопідняття пропозицій**, щойно FunPay дозволяє.
+- **Теми**: дев'ять готових, власні кольори, фон чату, бульбашки або список. Тему можна скопіювати кодом і надіслати другу.
+- **Шаблони відповідей** з `{name}` і `{me}`.
+- **Колір покупця** показує, скільки замовлень він у вас зробив: 1, 2–4, 5–9, 10+.
+- Українська та англійська мови.
+
+## Встановлення
+
+1. Завантажте `funpay-tray.exe` з [Releases](../../releases) і запустіть. Встановлювати нічого не треба.
+2. Увійдіть на funpay.com у браузері, натисніть F12, відкрийте Application → Cookies → funpay.com.
+3. Скопіюйте значення `golden_key` і вставте в застосунок.
+
+Файл не підписаний, тому Windows SmartScreen може показати попередження: «Докладніше» → «Виконати в будь-якому разі».
+
+> `golden_key` відкриває ваш акаунт, як пароль. Нікому його не надсилайте. Застосунок шифрує його через Windows DPAPI
+> для вашого користувача, надсилає лише на funpay.com і не передає навіть власному вікну.
+
+## Пам'ять
+
+У треї працює лише маленька служба. Вікно є окремим процесом, який завершується, коли ви його закриваєте, і повертає всю
+свою пам'ять системі.
+
+## Варто знати
+
+- Поки застосунок працює, він опитує FunPay, і тому ви онлайн. Коли ПК вимкнено або спить, ви офлайн.
+- Відкритий чат позначається прочитаним, лише коли вікно справді перед вами.
+- Застосунок не робить нічого з грошима: виведення відкривається на сайті.
+- Це не продукт FunPay. Якщо сайт змінить формат даних, щось може перестати працювати до оновлення.
+
+---
+
+## English
+
+An unofficial, fully native FunPay client for Windows, written in Rust. It lives in the tray, notifies you about new
+messages with a sound, and keeps you online. There is no browser or WebView inside.
+
+Get `funpay-tray.exe` from [Releases](../../releases), then paste the `golden_key` cookie from a browser where you are
+signed in. The key works like a password: it is stored encrypted with Windows DPAPI and sent only to funpay.com. Switch the
+interface to English in Settings (Налаштування → Мова).
+
+### How it works
+
+One executable, two processes:
+
+| Process | Job | Lifetime |
+| --- | --- | --- |
+| tray service | session, polling, notifications, sound, raising offers | always |
+| window (`--ui`) | interface (egui on OpenGL), images | while the window is open |
+
+They talk over a pipe with one JSON message per line. The window never receives the key.
+
+`src/api.rs` holds the requests and parsers, `src/core.rs` the service, `src/platform/windows.rs` everything Win32 and
+WinRT, `src/ui/` the window.
+
+### Build
+
+```
+cargo build --release
+```
+
+Needs Rust 1.95 or newer. To try it without an account, run the pretend server and sign in with `testkey1234`:
+
+```
+python tools/mock_funpay.py 8099
+set FUNPAY_TRAY_BASE=http://127.0.0.1:8099
+cargo run
+```
+
+### Credits
+
+Font: [Inter](https://rsms.me/inter/), SIL Open Font License (`assets/Inter-OFL.txt`). Code: MIT.

@@ -1,0 +1,94 @@
+# Starts the app against tools/mock_funpay.py and checks what only Windows can show:
+# the tray service, the window, the encrypted key, autostart, notifications and memory use.
+param([string]$Exe)
+$ErrorActionPreference = 'Stop'
+$Exe = (Resolve-Path $Exe).Path
+New-Item -ItemType Directory -Force trial | Out-Null
+$out = (Resolve-Path trial).Path
+$env:FUNPAY_TRAY_BASE = 'http://127.0.0.1:8099'
+$env:FUNPAY_TRAY_DIR = "$out\data"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Namespace Native -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.IntPtr e);
+public struct RECT { public int Left, Top, Right, Bottom; }
+'@
+function Shot($name) {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $bmp.Save("$out\$name.png")
+}
+function Need($ok, $what) {
+    if ($ok) { "ok    $what" } else { "FAIL  $what"; $script:bad = $true }
+}
+function Mock($path) { (Invoke-WebRequest "http://127.0.0.1:8099/mock/$path" -UseBasicParsing).Content }
+function Windows() { @(Get-Process funpay-tray -ErrorAction SilentlyContinue | Where-Object Id -ne $service.Id) }
+function Memory($p) { $p.Refresh(); '{0:n1} MB private, {1:n1} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB) }
+
+# GitHub's machines have no graphics card. Mesa draws in software, only for this trial.
+$mesa = 'https://github.com/pal1000/mesa-dist-win/releases/download/24.2.7/mesa3d-24.2.7-release-msvc.7z'
+Invoke-WebRequest $mesa -OutFile "$env:TEMP\mesa.7z"
+7z e "$env:TEMP\mesa.7z" -o"$(Split-Path $Exe)" 'x64\opengl32.dll' 'x64\libgallium_wgl.dll' -y | Out-Null
+$env:GALLIUM_DRIVER = 'llvmpipe'
+
+$mock = Start-Process python -ArgumentList 'tools/mock_funpay.py', '8099' -PassThru -WindowStyle Hidden
+Start-Sleep 3
+$service = Start-Process $Exe -PassThru
+Start-Sleep 8
+$window = Windows
+Need ($window.Count -eq 1) 'the window process starts'
+Need (-not $service.HasExited) 'the tray service runs'
+Shot 'sign-in'
+
+# Sign in the way a person does: click the field, paste, Enter.
+$h = $window[0].MainWindowHandle
+$r = New-Object Native.Win+RECT
+[Native.Win]::SetForegroundWindow($h) | Out-Null
+[Native.Win]::GetWindowRect($h, [ref]$r) | Out-Null
+[Native.Win]::SetCursorPos($r.Left + 170, $r.Top + 282) | Out-Null
+[Native.Win]::mouse_event(2, 0, 0, 0, 0); [Native.Win]::mouse_event(4, 0, 0, 0, 0)
+Start-Sleep 1
+[System.Windows.Forms.SendKeys]::SendWait('testkey1234{ENTER}')
+Start-Sleep 7
+Shot 'messages'
+Need ((Mock 'log') -match 'POST runner') 'it signs in and polls'
+$key = "$out\data\FunPayTray\session.dat"
+Need ((Test-Path $key) -and -not ((Get-Content $key -Raw) -match 'testkey')) 'the key on disk is encrypted'
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Need ((Get-ItemProperty $run).FunPayTray -match '--tray') 'it starts with Windows'
+"      service: $(Memory $service)"
+"      window:  $(Memory $window[0])"
+
+[System.Windows.Forms.SendKeys]::SendWait('^4'); Start-Sleep 3; Shot 'finances'
+[System.Windows.Forms.SendKeys]::SendWait('^2'); Start-Sleep 3; Shot 'sales'
+
+# Closing the window ends its process; the service stays and announces new messages.
+$window[0].CloseMainWindow() | Out-Null
+Start-Sleep 4
+Need ((Windows).Count -eq 0) 'closing the window ends its process'
+Need (-not $service.HasExited) 'the service keeps running'
+Start-Sleep 3
+"      service alone: $(Memory $service)"
+Mock 'incoming?chat=104&text=Hello%20from%20the%20trial' | Out-Null
+Start-Sleep 6
+Shot 'notification'
+
+# A second start only brings the first one forward.
+$again = Start-Process $Exe -PassThru
+Start-Sleep 6
+Need ($again.HasExited) 'a second copy does not stay'
+Need ((Windows).Count -eq 1) 'it opens the window of the first one'
+Shot 'reopened'
+
+[Native.Win]::PostMessage([Native.Win]::FindWindow('FunPayTrayWindow', $null), 0x10, 0, 0) | Out-Null
+Start-Sleep 4
+Stop-Process $mock -Force
+Get-Process funpay-tray -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-ItemProperty $run FunPayTray -ErrorAction SilentlyContinue
+Remove-Item "$out\data" -Recurse -Force
+if ($bad) { exit 1 }

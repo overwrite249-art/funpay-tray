@@ -1,0 +1,74 @@
+use super::Pick;
+use crate::core::{Alert, Core};
+use std::sync::Arc;
+
+pub fn system_is_ukrainian() -> bool {
+    std::env::var("LANG").is_ok_and(|l| l.starts_with("uk"))
+}
+
+pub fn system_is_dark() -> bool {
+    false
+}
+
+/// Development only: there is no DPAPI here, so the key is stored as is.
+pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
+    Some(data.to_vec())
+}
+
+pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+    Some(data.to_vec())
+}
+
+pub fn set_autostart(on: bool) {
+    eprintln!("[autostart] {on}");
+}
+
+pub fn notify(a: &Alert) {
+    eprintln!("[notify] {:?} {} | {}", a.chat, a.title, a.body);
+}
+
+pub fn play_sound(name: &str, volume: f32) {
+    eprintln!("[sound] {name} {volume} {:?} bytes", crate::sound::wav(name, volume).map(|w| w.len()));
+}
+
+pub fn refresh_tray() {}
+pub fn allow_foreground(_pid: u32) {}
+pub fn trim_memory() {}
+pub fn is_foreground(_pid: u32) -> Option<bool> {
+    None
+}
+pub fn style_window(_hwnd: isize, _bg: [u8; 3], _fg: [u8; 3], _dark: bool) {}
+
+pub fn fatal(msg: &str) {
+    eprintln!("{msg}");
+}
+
+pub fn open_url(url: &str) {
+    eprintln!("[open] {url}");
+}
+
+/// Test scripts choose the file ahead of time.
+pub fn pick_file(what: Pick, _owner: isize) -> Option<String> {
+    std::env::var(format!("FUNPAY_TRAY_PICK_{what:?}").to_uppercase()).ok()
+}
+
+pub fn first_instance() -> bool {
+    true
+}
+
+pub fn run_tray(core: &Arc<Core>, hidden: bool) {
+    if !hidden {
+        core.show_window(None);
+    }
+    let mut line = String::new();
+    while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+        match line.trim() {
+            "show" => core.show_window(None),
+            "close" => core.close_window(),
+            "quit" => break,
+            _ => eprintln!("{}", core.summary()),
+        }
+        line.clear();
+    }
+    core.close_window();
+}
