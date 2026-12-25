@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub fn run() {
+    chats::forget_pasted();
     let cfg = Config::load();
     cfg.apply_lang();
     let [w, h] = cfg.window.map(|v| if v.is_finite() { v } else { 800.0 });
@@ -169,6 +170,10 @@ pub struct App {
     key_visible: bool,
     theme_code_error: bool,
     link: Option<String>,
+    /// The chat whose note is being edited, and the text so far.
+    note_edit: Option<(i64, String)>,
+    update: Update,
+    pasted: u32,
     note: Option<(String, f64)>,
     picks: (Sender<Picked>, Receiver<Picked>),
     hwnd: isize,
@@ -236,6 +241,9 @@ impl App {
             key_visible: false,
             theme_code_error: false,
             link: None,
+            note_edit: None,
+            update: Update::Idle,
+            pasted: 0,
             note: None,
             picks: channel(),
             hwnd: native_handle(cc),
@@ -350,6 +358,7 @@ impl App {
                 self.raise_busy = busy;
                 self.raise_error = error;
             }
+            ToUi::Update(u) => self.update = u,
             ToUi::Mute(m) => self.mute_until = m,
             ToUi::Show(chat) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -601,8 +610,76 @@ impl App {
             .show(ui, |ui| ui.label(egui::RichText::new(text).font(bold(13.0)).color(ink)));
     }
 
+    /// Offers a downloaded update while the window is open.
+    fn update_strip(&mut self, ui: &mut Ui) {
+        let Update::Ready(version) = &self.update else { return };
+        let th = self.theme.clone();
+        let text = format!("{} {version}", t("A new version is ready:", "Готова нова версія:"));
+        egui::Panel::top("update")
+            .frame(egui::Frame::NONE.fill(c(th.raised)).inner_margin(egui::Margin::symmetric(20, 5)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.label(egui::RichText::new(text).font(bold(13.0)).color(c(th.text)));
+                    if kit::button(ui, &th, t("Update now", "Оновити зараз"), true).clicked() {
+                        self.flush_cfg();
+                        tell(&FromUi::InstallUpdate);
+                    }
+                    if self.cfg.auto_update {
+                        kit::muted(ui, &th, t("Or it updates when you close the window.", "Або оновиться, коли закриєте вікно."));
+                    }
+                });
+            });
+    }
+
+    fn note_window(&mut self, ctx: &egui::Context) {
+        let Some((chat, mut text)) = self.note_edit.take() else { return };
+        let th = self.theme.clone();
+        let name = self.chats.iter().find(|c| c.id == chat).map(|c| c.name.clone()).unwrap_or_default();
+        let mut save = false;
+        let m = egui::Modal::new(egui::Id::unique("note-edit")).frame(kit::dialog(&th)).show(ctx, |ui| {
+            ui.set_width(420.0);
+            kit::heading(ui, &th, &format!("{} {name}", t("Note about", "Нотатка про")));
+            kit::muted(ui, &th, t("Only you see it. It stays on this PC.", "Бачите лише ви. Зберігається на цьому ПК."));
+            ui.add_space(4.0);
+            let edit = egui::TextEdit::multiline(&mut text)
+                .font(regular(14.0))
+                .margin(vec2(10.0, 7.0))
+                .desired_rows(4)
+                .char_limit(600)
+                .desired_width(f32::INFINITY);
+            let r = ui.add(edit);
+            kit::edit_menu(&r);
+            if ui.memory(|m| m.focused().is_none()) {
+                r.request_focus();
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if kit::button(ui, &th, t("Save", "Зберегти"), true).clicked() {
+                    save = true;
+                    ui.close();
+                }
+                if kit::button(ui, &th, t("Cancel", "Скасувати"), false).clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if save {
+            let text = text.trim();
+            if text.is_empty() {
+                self.cfg.notes.remove(&chat);
+            } else {
+                self.cfg.notes.insert(chat, text.to_owned());
+            }
+        } else if !m.should_close() {
+            self.note_edit = Some((chat, text));
+        }
+    }
+
     fn overlays(&mut self, ctx: &egui::Context) {
         let th = self.theme.clone();
+        self.note_window(ctx);
         if let Some((text, until)) = self.note.clone() {
             let left = until - ctx.input(|i| i.time);
             if left <= 0.0 {
@@ -627,7 +704,7 @@ impl App {
         }
         // Scam links are common in marketplace chats, so show where a link leads first.
         if let Some(url) = self.link.clone() {
-            let m = egui::Modal::new(egui::Id::unique("link")).show(ctx, |ui| {
+            let m = egui::Modal::new(egui::Id::unique("link")).frame(kit::dialog(&th)).show(ctx, |ui| {
                 ui.set_width(420.0);
                 kit::heading(ui, &th, t("Open this link?", "Відкрити це посилання?"));
                 ui.add_space(4.0);
@@ -697,6 +774,7 @@ impl App {
         }
         if self.page == Page::Chats
             && self.link.is_none()
+            && self.note_edit.is_none()
             && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
@@ -758,6 +836,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE.fill(c(th.base)))
             .show(ui, |ui| self.top_bar(ui));
         self.banner(ui);
+        self.update_strip(ui);
         let frame = egui::Frame::NONE.fill(c(th.panel));
         match self.page {
             Page::Chats => self.chats_page(ui),

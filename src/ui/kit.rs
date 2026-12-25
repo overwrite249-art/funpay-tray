@@ -156,6 +156,8 @@ pub enum Icon {
     Play,
     Check,
     Download,
+    Pin,
+    Note,
 }
 
 /// Icons are strokes on a 24-unit grid.
@@ -215,6 +217,14 @@ pub fn icon(p: &Painter, rect: Rect, which: Icon, color: Color32) {
         }
         Icon::Play => closed(&[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0)]),
         Icon::Check => line(&[(5.0, 12.8), (10.0, 17.5), (19.0, 7.0)]),
+        Icon::Pin => {
+            closed(&[(9.0, 4.0), (15.0, 4.0), (14.4, 10.0), (17.5, 14.0), (6.5, 14.0), (9.6, 10.0)]);
+            line(&[(12.0, 14.0), (12.0, 20.5)]);
+        }
+        Icon::Note => {
+            line(&[(19.0, 11.0), (19.0, 20.0), (5.0, 20.0), (5.0, 5.0), (13.0, 5.0)]);
+            line(&[(10.0, 14.6), (10.6, 11.6), (18.0, 4.2), (20.4, 6.6), (13.0, 14.0), (10.0, 14.6)]);
+        }
         Icon::Download => {
             line(&[(12.0, 4.0), (12.0, 15.0)]);
             line(&[(7.2, 10.4), (12.0, 15.0), (16.8, 10.4)]);
@@ -349,6 +359,11 @@ pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, t: &Theme, value: &mut T, items
         }
     });
     changed
+}
+
+/// The look of a dialog in the middle of the window.
+pub fn dialog(t: &Theme) -> egui::Frame {
+    egui::Frame::NONE.fill(c(t.panel)).stroke(Stroke::new(1.0, c(t.line))).corner_radius(round(t)).inner_margin(18.0)
 }
 
 /// A titled part of a page, separated by a hairline and space only.
