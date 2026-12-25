@@ -26,7 +26,25 @@ fn links(text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 fn fill_in(template: &str, name: &str, me: &str) -> String {
-    template.replace("{name}", name).replace("{me}", me)
+    fill(template, &[("{name}", name), ("{me}", me)])
+}
+
+/// Saves a pasted screenshot where the service can pick it up.
+fn save_pasted(image: &egui::ColorImage, n: u32) -> Option<String> {
+    let path = std::env::temp_dir().join(format!("funpay-tray-paste-{}-{n}.png", std::process::id()));
+    let bytes: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+    let [w, h] = image.resolution().map(|v| v as u32);
+    image::save_buffer(&path, &bytes, w, h, image::ExtendedColorType::Rgba8).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Removes screenshots pasted in earlier sessions.
+pub(super) fn forget_pasted() {
+    for f in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        if f.file_name().to_string_lossy().starts_with("funpay-tray-paste-") {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 impl App {
@@ -97,13 +115,15 @@ impl App {
             });
         });
         let query = self.search.trim().to_lowercase();
-        let shown: Vec<usize> = (0..self.chats.len())
+        let mut shown: Vec<usize> = (0..self.chats.len())
             .filter(|&i| {
                 let ch = &self.chats[i];
                 (!self.only_unread || ch.unread || self.open == Some(ch.id))
                     && (query.is_empty() || ch.name.to_lowercase().contains(&query) || ch.last.to_lowercase().contains(&query))
             })
             .collect();
+        // Pinned chats first; both parts keep FunPay's order.
+        shown.sort_by_key(|&i| !self.cfg.pins.contains(&self.chats[i].id));
         if shown.is_empty() {
             let text = if !query.is_empty() {
                 t("Nothing found", "Нічого не знайдено")
@@ -145,18 +165,20 @@ impl App {
         kit::face(ui, &th, &mut self.images, &ch.avatar, &ch.name, face, rank);
         let (x, right) = (face.right() + 12.0, rect.right() - 14.0);
         let muted = self.cfg.muted.contains(&ch.id);
+        let pinned = self.cfg.pins.contains(&ch.id);
+        let marks: Vec<Icon> = [(pinned, Icon::Pin), (muted, Icon::BellOff)].iter().filter(|m| m.0).map(|m| m.1).collect();
         let p = ui.painter();
         let time = p.layout_no_wrap(ch.time.clone(), regular(12.0), c(if ch.unread { th.accent } else { th.muted }));
         let tw = time.size().x;
         p.galley(pos2(right - tw, rect.top() + 13.0), time, c(th.muted));
-        let name_w = right - x - tw - if muted { 26.0 } else { 8.0 };
+        let name_w = right - x - tw - 8.0 - 18.0 * marks.len() as f32;
         let ink = c(rank.unwrap_or(th.text));
         let name = kit::one_line(p, &ch.name, bold(14.5), ink, name_w);
         let nw = name.size().x;
         p.galley(pos2(x, rect.top() + 11.0), name, ink);
-        if muted {
-            let at = Rect::from_center_size(pos2(x + nw + 11.0, rect.top() + 20.0), Vec2::splat(14.0));
-            kit::icon(p, at, Icon::BellOff, c(th.muted));
+        for (i, mark) in marks.into_iter().enumerate() {
+            let at = Rect::from_center_size(pos2(x + nw + 11.0 + 18.0 * i as f32, rect.top() + 20.0), Vec2::splat(14.0));
+            kit::icon(p, at, mark, c(th.muted));
         }
         let ink = c(if ch.unread { th.text } else { th.muted });
         let last_w = right - x - if ch.unread { 16.0 } else { 0.0 };
@@ -167,6 +189,25 @@ impl App {
         }
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &ch.name));
         r.context_menu(|ui| {
+            if ui
+                .button(if pinned {
+                    t("Unpin", "Відкріпити")
+                } else {
+                    t("Pin to the top", "Закріпити вгорі")
+                })
+                .clicked()
+            {
+                if pinned {
+                    self.cfg.pins.retain(|&p| p != ch.id);
+                } else {
+                    self.cfg.pins.push(ch.id);
+                }
+                ui.close();
+            }
+            if ui.button(t("Note…", "Нотатка…")).clicked() {
+                self.edit_note(ch.id);
+                ui.close();
+            }
             let label = if muted {
                 t("Turn notifications on", "Увімкнути сповіщення")
             } else {
@@ -182,6 +223,31 @@ impl App {
             }
         });
         r.clicked().then_some(ch.id)
+    }
+
+    fn edit_note(&mut self, chat: i64) {
+        self.note_edit = Some((chat, self.cfg.notes.get(&chat).cloned().unwrap_or_default()));
+    }
+
+    fn note_strip(&mut self, ui: &mut Ui, chat: i64) {
+        let Some(note) = self.cfg.notes.get(&chat).cloned() else { return };
+        let th = self.theme.clone();
+        let strip = egui::Panel::top("chat-note")
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(c(th.raised)).inner_margin(egui::Margin::symmetric(16, 6)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                    kit::icon(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(15.0)), Icon::Note, c(th.muted));
+                    let line = note.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let g = kit::one_line(ui.painter(), &line, regular(13.0), c(th.text), ui.available_width());
+                    ui.label(g);
+                });
+            });
+        let r = strip.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(note);
+        if r.clicked() {
+            self.edit_note(chat);
+        }
     }
 
     fn toggle_chat_mute(&mut self, id: i64) {
@@ -200,6 +266,7 @@ impl App {
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(c(th.panel)).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| self.chat_header(ui, chat, &thread));
+        self.note_strip(ui, chat.id);
         let foot = egui::Panel::bottom("composer")
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(c(th.panel)).inner_margin(egui::Margin { left: 16, right: 14, top: 10, bottom: 10 }))
@@ -213,6 +280,17 @@ impl App {
         if let Some(path) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
             thread.picture = Some(path.to_string_lossy().into_owned());
         }
+        // A screenshot in the clipboard: Ctrl+V attaches it.
+        let shot = ui
+            .ctx()
+            .input(|i| i.events.iter().find_map(|e| if let egui::Event::PasteImage(p) = e { Some(p.clone()) } else { None }));
+        if let Some(shot) = shot {
+            self.pasted += 1;
+            match save_pasted(&shot, self.pasted) {
+                Some(path) => thread.picture = Some(path),
+                None => self.say(&ui.ctx().clone(), t("Couldn't paste the image", "Не вдалося вставити зображення")),
+            }
+        }
         self.threads.insert(chat.id, thread);
     }
 
@@ -225,7 +303,7 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(vec2(50.0, 40.0), Sense::hover());
             let face = Rect::from_min_size(rect.min, Vec2::splat(38.0));
             kit::face(ui, &th, &mut self.images, &chat.avatar, &chat.name, face, rank);
-            let w = ui.available_width() - 64.0;
+            let w = ui.available_width() - 94.0;
             let (rect, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
             let p = ui.painter();
             let buyer = peer.and_then(|id| self.buyers.get(&id)).filter(|b| b.orders > 0);
@@ -238,9 +316,23 @@ impl App {
             if let Some(b) = buyer {
                 let text = format!("{}, {}", crate::i18n::orders(b.orders as usize), b.spent);
                 let g = kit::one_line(p, &text, regular(13.0), c(th.muted), w * 0.5);
+                let area = Rect::from_min_size(pos2(rect.left(), rect.top() + 22.0), g.size());
                 x += g.size().x + 14.0;
-                p.galley(pos2(rect.left(), rect.top() + 22.0), g, c(th.muted));
+                p.galley(area.min, g, c(th.muted));
+                let r = ui
+                    .interact(area, ui.scope_id().with("orders"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(t("Show these orders", "Показати ці замовлення"));
+                if r.hovered() {
+                    ui.painter().hline(area.x_range(), area.bottom() - 1.0, Stroke::new(1.0, c(th.muted)));
+                }
+                if r.clicked() {
+                    self.order_search = chat.name.clone();
+                    self.order_state = None;
+                    self.page = Page::Sales;
+                }
             }
+            let p = ui.painter();
             if !thread.viewing.0.is_empty() {
                 let text = format!("{} {}", t("Looking at", "Дивиться"), thread.viewing.0);
                 let g = kit::one_line(p, &text, regular(13.0), c(th.text), rect.right() - x);
@@ -255,6 +347,10 @@ impl App {
                 if r.clicked() && kit::trusted_host(&thread.viewing.1) {
                     platform::open_url(&thread.viewing.1);
                 }
+            }
+            if kit::icon_button(ui, &th, Icon::Note, t("Note about this person", "Нотатка про цю людину")).clicked()
+            {
+                self.edit_note(chat.id);
             }
             if kit::icon_button(ui, &th, Icon::Globe, t("Open on funpay.com", "Відкрити на funpay.com")).clicked() {
                 platform::open_url(&format!("https://funpay.com/chat/?node={}", chat.id));

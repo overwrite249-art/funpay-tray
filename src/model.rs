@@ -216,6 +216,7 @@ pub enum ToUi {
         error: Option<String>,
     },
     Buyers(Vec<(i64, Buyer)>),
+    Update(Update),
     Mute(Option<i64>),
     /// Bring the window to the front and optionally jump to a chat.
     Show(Option<i64>),
@@ -240,6 +241,25 @@ pub enum FromUi {
     Mute(Option<i64>),
     TestAlert,
     PlaySound,
+    CheckUpdate,
+    InstallUpdate,
+}
+
+/// Where the app is with updating itself. The text is a version or a reason.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Update {
+    #[default]
+    Idle,
+    Checking,
+    Latest,
+    Loading(String),
+    Ready(String),
+    Failed(String),
+}
+
+/// Puts names and numbers into a message template.
+pub fn fill(text: &str, words: &[(&str, &str)]) -> String {
+    words.iter().fold(text.to_owned(), |s, (k, v)| s.replace(k, v))
 }
 
 pub fn now_unix() -> i64 {
