@@ -70,6 +70,8 @@ Need ($service.Path -eq $installed) 'it installs itself and runs from there'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($link in $links) { Need ((Test-Path $link) -and $shell.CreateShortcut($link).TargetPath -eq $installed) "shortcut: $link" }
 Need ((Get-ItemProperty $entry).DisplayName -eq 'FunPay Tray') "it is in Windows' list of apps, version $((Get-ItemProperty $entry).DisplayVersion)"
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Need ((Get-ItemProperty $run).FunPayTray -eq "`"$installed`" --tray") 'it starts with Windows'
 if ($window.Count -ne 1) { exit 1 }
 
 # Sign in the way a person does: copy the key, press the Paste button, Enter.
@@ -84,8 +86,6 @@ Shot 'signed-in'
 Need ((Mock 'log') -match 'POST runner') 'it signs in and polls'
 $key = "$out\data\FunPayTray\session.dat"
 Need ((Test-Path $key) -and -not ((Get-Content $key -Raw) -match 'testkey')) 'the key on disk is encrypted'
-$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-Need ((Get-ItemProperty $run).FunPayTray -eq "`"$installed`" --tray") 'it starts with Windows'
 "      service: $(Memory $service)"
 "      window:  $(Memory $window[0])"
 

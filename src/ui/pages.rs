@@ -507,6 +507,8 @@ impl App {
             let r = ui.add(edit);
             kit::edit_menu(&r);
             kit::bevel(ui.painter(), r.rect, &th, false);
+            // Checked before taking the focus back below, which would hide it.
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             // Ready for Ctrl+V without a click first.
             if ui.memory(|m| m.focused().is_none()) {
                 r.request_focus();
@@ -516,7 +518,6 @@ impl App {
                 kit::paste_into(ui.ctx(), r.id);
             }
             let ready = self.key_input.trim().len() >= 8;
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_enabled_ui(ready, |ui| {
                 let go = kit::button(ui, &th, t("Sign in", "Увійти"), true).clicked();
                 if (go || enter) && ready {

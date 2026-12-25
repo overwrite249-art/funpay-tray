@@ -45,7 +45,7 @@ pub struct Config {
     pub ranks: bool,
     pub window: [f32; 2],
     pub tray_hint_shown: bool,
-    /// Whether the first successful sign-in already switched `stay_online` on.
+    /// Whether installing or the first sign-in already switched `stay_online` on.
     pub online_set_up: bool,
 }
 
