@@ -941,7 +941,9 @@ impl Core {
             }
             wait = update::every();
             if by_hand || self.cfg().auto_update {
-                self.look_for_update(by_hand);
+                if !self.look_for_update(by_hand) {
+                    wait = update::again();
+                }
                 self.install_update(false);
             }
         }
@@ -952,7 +954,8 @@ impl Core {
         self.send(ToUi::Update(u));
     }
 
-    fn look_for_update(&self, by_hand: bool) {
+    /// `false` if GitHub could not be asked.
+    fn look_for_update(&self, by_hand: bool) -> bool {
         if by_hand {
             self.set_update(Update::Checking);
         }
@@ -965,6 +968,7 @@ impl Core {
             }
             Ok(Some(r.version))
         });
+        let answered = found.is_ok();
         self.set_update(match found {
             Ok(Some(version)) => Update::Ready(version),
             Ok(None) => Update::Latest,
@@ -972,6 +976,7 @@ impl Core {
             Err(why) if by_hand => Update::Failed(why),
             Err(_) => Update::Idle,
         });
+        answered
     }
 
     /// Starts the downloaded release, which closes this copy and takes its place.
