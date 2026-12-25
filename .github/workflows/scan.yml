@@ -1,0 +1,32 @@
+name: virus scan
+
+# Checks the latest released program with Microsoft Defender. Run it by hand from the Actions tab.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  defender:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern 'funpay-tray.exe*' --dir scan
+          $real = (Get-FileHash scan/funpay-tray.exe -Algorithm SHA256).Hash.ToLower()
+          "SHA-256: $real"
+          if ((Get-Content scan/funpay-tray.exe.sha256) -notmatch $real) { throw 'the published checksum does not match' }
+
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        run: |
+          $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $defender -SignatureUpdate
+          Get-MpComputerStatus | Format-List AMServiceEnabled, AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          & $defender -Scan -ScanType 3 -File (Resolve-Path scan/funpay-tray.exe).Path -DisableRemediation
+          if ($LASTEXITCODE -ne 0) { throw "Defender answered $LASTEXITCODE" }
