@@ -414,7 +414,24 @@ impl App {
             let mut day = "";
             let rank = self.rank(peer_of(&chat.node, self.me.id));
             let names = if th.talk == Talk::Log { self.name_column(ui, thread) } else { 0.0 };
+            let clip = ui.clip_rect();
+            let kind = (ui.available_width().to_bits(), Rc::as_ptr(&th) as usize);
+            if thread.heights_for != kind {
+                thread.heights_for = kind;
+                thread.heights.clear();
+            }
             for m in &thread.msgs {
+                let top = ui.cursor().top();
+                if let Some(&h) = thread.heights.get(&m.id)
+                    && (top + h < clip.top() || top > clip.bottom())
+                {
+                    ui.add_space(h);
+                    if !m.day.is_empty() {
+                        day = &m.day;
+                    }
+                    prev = Some(m);
+                    continue;
+                }
                 // FunPay's own notices come without a date.
                 if !m.day.is_empty() && day != m.day {
                     day_mark(ui, &th, &m.day);
@@ -433,6 +450,7 @@ impl App {
                 if again {
                     resend = Some(m.id);
                 }
+                thread.heights.insert(m.id, ui.cursor().top() - top);
                 prev = Some(m);
             }
             ui.add_space(10.0);

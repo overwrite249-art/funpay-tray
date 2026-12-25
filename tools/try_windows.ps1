@@ -105,7 +105,8 @@ Start-Sleep 4
 Need ((Windows).Count -eq 0) 'closing the window ends its process'
 Need (-not $service.HasExited) 'the service keeps running'
 Start-Sleep 3
-"      service alone: $(Memory $service)"
+"      service alone: $(Memory $service), $($service.Modules.Count) libraries"
+"      graphics libraries in it: $(($service.Modules | Where-Object ModuleName -match 'opengl|gallium|glapi|glu32').ModuleName -join ', ')"
 Mock 'incoming?chat=104&text=Hello%20from%20the%20trial' | Out-Null
 Start-Sleep 8
 Mock 'incoming?chat=101&text=%D0%9F%D1%80%D0%B8%D0%B2%D1%96%D1%82%20%D1%89%D0%B5%20%D1%80%D0%B0%D0%B7' | Out-Null
