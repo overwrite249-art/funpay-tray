@@ -65,8 +65,18 @@ enum Body<'a> {
 }
 
 pub fn agent(redirects: u32) -> ureq::Agent {
+    build(redirects, 20, false)
+}
+
+/// For program files: patient, follows GitHub's redirects, never leaves HTTPS.
+pub fn downloader(https_only: bool) -> ureq::Agent {
+    build(5, 15 * 60, https_only)
+}
+
+fn build(redirects: u32, secs: u64, https_only: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
+        .https_only(https_only)
+        .timeout_global(Some(Duration::from_secs(secs)))
         .timeout_connect(Some(Duration::from_secs(8)))
         .http_status_as_error(false)
         .max_redirects(redirects)
@@ -290,7 +300,16 @@ impl Client {
         if let Some(id) = image {
             data["image_id"] = id.into();
         }
-        let v = self.runner(&[chat_object(node, tag, last)], Some(json!({"action": "chat_message", "data": data})))?;
+        self.say(&[chat_object(node, tag, last)], &data)
+    }
+
+    /// Sends text without opening the chat, so it stays unread on the site.
+    pub fn send_unseen(&self, node: &str, text: &str) -> Result<()> {
+        self.say(&[], &json!({"node": node, "last_message": -1, "content": text})).map(drop)
+    }
+
+    fn say(&self, objects: &[Value], data: &Value) -> Result<Value> {
+        let v = self.runner(objects, Some(json!({"action": "chat_message", "data": data})))?;
         let r = &v["response"];
         if !r.is_object() {
             return Err(Error::Odd("send".into()));
