@@ -503,9 +503,18 @@ impl App {
                 .hint_text(egui::RichText::new("golden_key").color(c(th.muted)))
                 .font(regular(14.0))
                 .margin(vec2(10.0, 7.0))
-                .desired_width(width - 110.0);
+                .desired_width(width - 160.0);
             let r = ui.add(edit);
+            kit::edit_menu(&r);
             kit::bevel(ui.painter(), r.rect, &th, false);
+            // Ready for Ctrl+V without a click first.
+            if ui.memory(|m| m.focused().is_none()) {
+                r.request_focus();
+            }
+            if kit::button(ui, &th, t("Paste", "Вставити"), false).clicked() {
+                self.key_input.clear();
+                kit::paste_into(ui.ctx(), r.id);
+            }
             let ready = self.key_input.trim().len() >= 8;
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_enabled_ui(ready, |ui| {

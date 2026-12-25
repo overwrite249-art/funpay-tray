@@ -383,7 +383,35 @@ pub fn field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, width: f32) 
         .desired_width(width);
     let r = ui.add(edit);
     bevel(ui.painter(), r.rect, t, false);
+    edit_menu(&r);
     r
+}
+
+/// Pastes the clipboard into a text field, as if Ctrl+V was pressed in it.
+pub fn paste_into(ctx: &Context, field: egui::Id) {
+    ctx.memory_mut(|m| m.request_focus(field));
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    ctx.request_repaint();
+}
+
+/// The right-click menu every text field should have.
+pub fn edit_menu(r: &Response) {
+    use crate::i18n::t;
+    use egui::ViewportCommand::{RequestCopy, RequestCut};
+    r.context_menu(|ui| {
+        for (label, cmd) in [(t("Cut", "Вирізати"), RequestCut), (t("Copy", "Копіювати"), RequestCopy)] {
+            if ui.button(label).clicked() {
+                r.request_focus();
+                ui.ctx().send_viewport_cmd(cmd);
+                ui.ctx().request_repaint();
+                ui.close();
+            }
+        }
+        if ui.button(t("Paste", "Вставити")).clicked() {
+            paste_into(ui.ctx(), r.id);
+            ui.close();
+        }
+    });
 }
 
 /// A status dot with a gap around it.
