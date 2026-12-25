@@ -241,10 +241,18 @@ pub fn icon_button(ui: &mut Ui, t: &Theme, which: Icon, tip: &str) -> Response {
 /// A text button. `main` is for the one action a page is about.
 pub fn button(ui: &mut Ui, t: &Theme, text: &str, main: bool) -> Response {
     let enabled = ui.is_enabled();
-    let ink = if main { t.accent.ink() } else { t.accent };
+    let ink = match (enabled, main) {
+        (false, _) => t.muted,
+        (_, true) => t.accent.ink(),
+        _ => t.accent,
+    };
     let g = ui.painter().layout_no_wrap(text.to_owned(), bold(13.0), c(ink));
     let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 28.0, 32.0), Sense::click());
-    let base = if main { t.accent } else { t.panel };
+    let base = match (enabled, main) {
+        (false, _) => t.raised,
+        (_, true) => t.accent,
+        _ => t.panel,
+    };
     let lift = if r.is_pointer_button_down_on() {
         0.02
     } else if r.hovered() {
@@ -252,8 +260,7 @@ pub fn button(ui: &mut Ui, t: &Theme, text: &str, main: bool) -> Response {
     } else {
         0.0
     };
-    let fade = if enabled { 1.0 } else { 0.45 };
-    let fill = c(base.mix(t.text, lift)).gamma_multiply(fade);
+    let fill = c(base.mix(t.text, lift));
     let edge = if r.has_focus() {
         c(t.text)
     } else if main {
@@ -263,8 +270,7 @@ pub fn button(ui: &mut Ui, t: &Theme, text: &str, main: bool) -> Response {
     };
     ui.painter().rect(rect, round(t), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
     bevel(ui.painter(), rect, t, !r.is_pointer_button_down_on());
-    let ink = c(ink).gamma_multiply(fade);
-    ui.painter().galley_with_override_text_color(rect.center() - g.size() / 2.0, g, ink);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, c(ink));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     r
 }

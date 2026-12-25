@@ -22,17 +22,24 @@ pub fn run() {
     let cfg = Config::load();
     cfg.apply_lang();
     let [w, h] = cfg.window.map(|v| if v.is_finite() { v } else { 800.0 });
+    let (mut size, mut place) = ([w.clamp(760.0, 4000.0), h.clamp(420.0, 3000.0)], None);
+    if let Some([x, y, room_w, room_h]) = platform::work_area() {
+        // Keep the whole window above the taskbar, title bar included.
+        let frame = [16.0, 40.0];
+        size = [size[0].min(room_w - frame[0]).max(320.0), size[1].min(room_h - frame[1]).max(240.0)];
+        place = Some([x + (room_w - size[0] - frame[0]) / 2.0, y + (room_h - size[1] - frame[1]) / 2.0]);
+    }
     let icon = egui::IconData { rgba: crate::iconart::icon_rgba(64, 0, false), width: 64, height: 64 };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("FunPay Tray")
-            .with_app_id("funpay-tray")
-            .with_inner_size([w.clamp(760.0, 4000.0), h.clamp(420.0, 3000.0)])
-            .with_min_inner_size([760.0, 420.0])
-            .with_icon(icon),
-        centered: true,
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("FunPay Tray")
+        .with_app_id("funpay-tray")
+        .with_inner_size(size)
+        .with_min_inner_size([size[0].min(760.0), size[1].min(420.0)])
+        .with_icon(icon);
+    if let Some(at) = place {
+        viewport = viewport.with_position(at);
+    }
+    let options = eframe::NativeOptions { viewport, centered: place.is_none(), ..Default::default() };
     let r = eframe::run_native("FunPay Tray", options, Box::new(|cc| Ok(Box::new(App::new(cc, cfg)))));
     if let Err(e) = r {
         platform::fatal(&format!(
