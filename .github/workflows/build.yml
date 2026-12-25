@@ -13,47 +13,66 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rust
+        id: rust
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           rustc --version
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/.cargo/registry
             target
-          key: windows-${{ hashFiles('Cargo.lock') }}
+          key: windows-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
 
+      # Libraries are left unoptimized here: these builds only need to run briefly.
       - name: Lint and test
         shell: bash
         run: |
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          fast=(--locked --config 'profile.dev.package."*".opt-level=0')
+          cargo clippy "${fast[@]}" --all-targets -- -D warnings
+          cargo test "${fast[@]}"
 
+      # The mock build goes first so that the plain one is what stays in target/release.
       - name: Build
-        run: cargo build --release --locked
+        shell: bash
+        run: |
+          mkdir -p trial-bin
+          cargo build --release --locked --features mock
+          cp target/release/funpay-tray.exe trial-bin/
+          cargo build --release --locked
+
+      - uses: actions/cache/save@v6
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       # Runs the real program against a pretend FunPay and takes pictures.
       - name: Try it
         shell: pwsh
-        run: |
-          cargo build --release --locked --features mock --target-dir target/mock
-          ./tools/try_windows.ps1 -Exe target/mock/release/funpay-tray.exe
+        run: ./tools/try_windows.ps1 -Exe trial-bin/funpay-tray.exe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: trial
           path: trial/
           if-no-files-found: ignore
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: funpay-tray
           path: target/release/funpay-tray.exe

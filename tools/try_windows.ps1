@@ -27,15 +27,17 @@ function Need($ok, $what) {
     if ($ok) { "ok    $what" } else { "FAIL  $what"; $script:bad = $true }
 }
 function Mock($path) { (Invoke-WebRequest "http://127.0.0.1:8099/mock/$path" -UseBasicParsing).Content }
-function Windows() { @(Get-Process funpay-tray -ErrorAction SilentlyContinue | Where-Object Id -ne $service.Id) }
+function Windows() { , @(Get-Process funpay-tray -ErrorAction SilentlyContinue | Where-Object Id -ne $service.Id) }
 function Memory($p) { $p.Refresh(); '{0:n1} MB private, {1:n1} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB) }
 
 # GitHub's machines have no graphics card. Mesa draws in software, only for this trial.
 $mesa = 'https://github.com/pal1000/mesa-dist-win/releases/download/24.2.7/mesa3d-24.2.7-release-msvc.7z'
 Invoke-WebRequest $mesa -OutFile "$env:TEMP\mesa.7z"
-7z e "$env:TEMP\mesa.7z" -o"$(Split-Path $Exe)" 'x64\opengl32.dll' 'x64\libgallium_wgl.dll' -y | Out-Null
+7z e "$env:TEMP\mesa.7z" -o"$(Split-Path $Exe)" 'x64\opengl32.dll' 'x64\libgallium_wgl.dll' 'x64\libglapi.dll' -y | Out-Null
 $env:GALLIUM_DRIVER = 'llvmpipe'
 
+# Clear the machine's own windows out of the pictures.
+(New-Object -ComObject Shell.Application).MinimizeAll()
 $mock = Start-Process python -ArgumentList 'tools/mock_funpay.py', '8099' -PassThru -WindowStyle Hidden
 Start-Sleep 3
 $service = Start-Process $Exe -PassThru
@@ -44,6 +46,7 @@ $window = Windows
 Need ($window.Count -eq 1) 'the window process starts'
 Need (-not $service.HasExited) 'the tray service runs'
 Shot 'sign-in'
+if ($window.Count -ne 1) { exit 1 }
 
 # Sign in the way a person does: click the field, paste, Enter.
 $h = $window[0].MainWindowHandle
@@ -55,7 +58,7 @@ $r = New-Object Native.Win+RECT
 Start-Sleep 1
 [System.Windows.Forms.SendKeys]::SendWait('testkey1234{ENTER}')
 Start-Sleep 7
-Shot 'messages'
+Shot 'signed-in'
 Need ((Mock 'log') -match 'POST runner') 'it signs in and polls'
 $key = "$out\data\FunPayTray\session.dat"
 Need ((Test-Path $key) -and -not ((Get-Content $key -Raw) -match 'testkey')) 'the key on disk is encrypted'
@@ -64,8 +67,12 @@ Need ((Get-ItemProperty $run).FunPayTray -match '--tray') 'it starts with Window
 "      service: $(Memory $service)"
 "      window:  $(Memory $window[0])"
 
-[System.Windows.Forms.SendKeys]::SendWait('^4'); Start-Sleep 3; Shot 'finances'
-[System.Windows.Forms.SendKeys]::SendWait('^2'); Start-Sleep 3; Shot 'sales'
+$n = 1
+foreach ($page in 'messages', 'sales', 'purchases', 'finances', 'raise', 'themes', 'settings') {
+    [System.Windows.Forms.SendKeys]::SendWait("^$n"); Start-Sleep 3; Shot "$n-$page"
+    $n++
+}
+"      window after all pages: $(Memory $window[0])"
 
 # Closing the window ends its process; the service stays and announces new messages.
 $window[0].CloseMainWindow() | Out-Null
