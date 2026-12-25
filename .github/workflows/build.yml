@@ -77,6 +77,15 @@ jobs:
           name: funpay-tray
           path: target/release/funpay-tray.exe
 
+      # Nothing Microsoft Defender objects to gets released.
+      - name: Virus scan
+        shell: pwsh
+        run: |
+          $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $defender -SignatureUpdate
+          & $defender -Scan -ScanType 3 -File (Resolve-Path target/release/funpay-tray.exe).Path -DisableRemediation
+          if ($LASTEXITCODE -ne 0) { throw "Defender answered $LASTEXITCODE" }
+
       # A new version number in Cargo.toml becomes a release.
       - name: Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
