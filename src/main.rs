@@ -17,6 +17,7 @@ mod platform;
 mod sound;
 mod theme;
 mod ui;
+mod update;
 
 use std::io::Write;
 
@@ -44,7 +45,7 @@ fn main() {
     if has("--remove") {
         return platform::remove(has("--wipe"), has("--quiet"));
     }
-    if platform::install(has("--tray")) {
+    if platform::install(has("--tray"), has("--updated")) {
         return;
     }
     if !platform::first_instance() {
