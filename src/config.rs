@@ -57,6 +57,8 @@ pub struct Config {
     pub on_paid: Auto,
     /// Sent when the buyer confirms the order.
     pub on_done: Auto,
+    /// Sent instead to buyers who already left a review; empty sends nothing.
+    pub on_done_reviewed: String,
     pub auto_update: bool,
     /// Chats kept at the top of the list.
     pub pins: Vec<i64>,
@@ -102,6 +104,7 @@ impl Default for Config {
             on_done: Auto {
                 on: false, text: "Дякую, {name}! Якщо все сподобалося, залиште, будь ласка, відгук.".into()
             },
+            on_done_reviewed: String::new(),
             auto_update: true,
             pins: vec![],
             notes: BTreeMap::new(),
@@ -206,7 +209,16 @@ pub fn forget_key() {
 
 /// Deletes everything this program has saved.
 pub fn wipe() {
-    for name in ["session.dat", "config.json", "icon.png", "crash.log", "known.json", "update.json", "update/funpay-tray.exe"] {
+    for name in [
+        "session.dat",
+        "config.json",
+        "icon.png",
+        "crash.log",
+        "known.json",
+        "reviewers.json",
+        "update.json",
+        "update/funpay-tray.exe",
+    ] {
         let _ = std::fs::remove_file(dir().join(name));
     }
     let _ = std::fs::remove_dir(dir().join("update"));

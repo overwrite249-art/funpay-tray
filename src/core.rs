@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 const RESIGN_EVERY: Duration = Duration::from_secs(40 * 60);
 const RAISE_EVERY: i64 = 4 * 3600;
+const REVIEW_PAUSE: Duration = Duration::from_secs(if cfg!(any(debug_assertions, feature = "mock")) { 2 } else { 45 });
 const KNOWN: &str = "known.json";
+const REVIEWERS: &str = "reviewers.json";
 
 /// A notification to show.
 #[derive(Clone, Debug)]
@@ -56,6 +58,16 @@ enum SlowJob {
 struct AutoJob {
     chat: i64,
     text: String,
+    /// For messages that ask for a review.
+    review: Option<ReviewCheck>,
+}
+
+/// Buyers who already left a review are not asked for one again.
+struct ReviewCheck {
+    buyer: i64,
+    /// This order first, then the buyer's earlier ones.
+    orders: Vec<String>,
+    instead: String,
 }
 
 #[derive(Default)]
@@ -117,6 +129,8 @@ pub struct Core {
     ready: Mutex<Option<(String, PathBuf)>>,
     /// Everyone who has ever written, so a greeting is sent only once.
     known: Mutex<HashSet<i64>>,
+    /// Buyers known to have left a review, by user id.
+    reviewers: Mutex<HashSet<i64>>,
 }
 
 type Res = Result<(), Error>;
@@ -128,7 +142,7 @@ impl Core {
         let (slow_jobs, slow_rx) = channel();
         let (auto_jobs, auto_rx) = channel();
         let (update_jobs, update_rx) = channel();
-        let known = config::read(KNOWN).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let ids = |file| config::read(file).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let core = Arc::new(Core {
             api: Client::new(),
             st: Mutex::default(),
@@ -141,7 +155,8 @@ impl Core {
             update_jobs,
             update: Mutex::default(),
             ready: Mutex::default(),
-            known: Mutex::new(known),
+            known: Mutex::new(ids(KNOWN)),
+            reviewers: Mutex::new(ids(REVIEWERS)),
         });
         core.cfg().apply_lang();
         let has_key = config::load_key().is_some_and(|k| {
@@ -456,6 +471,7 @@ impl Core {
             (alerts, st.chats.clone())
         };
         self.greet(&chats, &alerts);
+        self.note_reviews(&alerts);
         // FunPay's own messages name an order; see what happened to it.
         if alerts.iter().any(|c| c.last.contains('#')) {
             let _ = self.slow_jobs.send(SlowJob::Buyers);
@@ -565,23 +581,67 @@ impl Core {
         for c in strangers {
             // Not to FunPay's own chats, and an order gets its own message.
             if greet.on && peer_of(&c.node, me).is_some() && !api::is_paid_order(&c.last) {
-                self.write_by_itself(c.id, &greet.text, &c.name, None);
+                self.write_by_itself(c.id, &greet.text, &c.name, None, None);
             }
         }
     }
 
-    fn write_by_itself(&self, chat: i64, text: &str, name: &str, order: Option<&Order>) {
-        let me = self.st().me.as_ref().map(|m| m.name.clone()).unwrap_or_default();
-        let id = order.map(|o| format!("#{}", o.id)).unwrap_or_default();
-        let item = order.map(|o| o.title.as_str()).unwrap_or_default();
-        let text = fill(text, &[("{name}", name), ("{me}", &me), ("{order}", &id), ("{item}", item)]);
-        if !text.trim().is_empty() {
-            let _ = self.auto_jobs.send(AutoJob { chat, text: text.trim().to_owned() });
+    /// Learns about reviews from FunPay's notices in the chats.
+    fn note_reviews(&self, news: &[Chat]) {
+        let me = self.st().me.as_ref().map_or(0, |m| m.id);
+        for c in news {
+            if let (Some(left), Some(buyer)) = (api::review_notice(&c.last), peer_of(&c.node, me)) {
+                self.set_reviewer(buyer, left);
+            }
         }
     }
 
+    fn set_reviewer(&self, buyer: i64, left: bool) {
+        let mut all = self.reviewers.lock().unwrap();
+        if if left { all.insert(buyer) } else { all.remove(&buyer) } {
+            config::write(REVIEWERS, &serde_json::to_vec(&*all).unwrap_or_default());
+        }
+    }
+
+    /// If it cannot be found out, the buyer counts as having left a review:
+    /// asking twice is worse than not asking.
+    fn has_reviewed(&self, check: &ReviewCheck) -> bool {
+        if self.reviewers.lock().unwrap().contains(&check.buyer) {
+            return true;
+        }
+        match self.api.any_reviewed(&check.orders) {
+            Ok(false) => false,
+            Ok(true) => {
+                self.set_reviewer(check.buyer, true);
+                true
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn write_by_itself(&self, chat: i64, text: &str, name: &str, order: Option<&Order>, review: Option<ReviewCheck>) {
+        let me = self.st().me.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        let id = order.map(|o| format!("#{}", o.id)).unwrap_or_default();
+        let item = order.map(|o| o.title.as_str()).unwrap_or_default();
+        let words = [("{name}", name), ("{me}", me.as_str()), ("{order}", id.as_str()), ("{item}", item)];
+        let ready = |text: &str| fill(text, &words).trim().to_owned();
+        let review = review.map(|r| ReviewCheck { instead: ready(&r.instead), ..r });
+        let _ = self.auto_jobs.send(AutoJob { chat, text: ready(text), review });
+    }
+
     fn auto_loop(&self, jobs: &Receiver<AutoJob>) {
-        while let Ok(AutoJob { chat, text }) = jobs.recv() {
+        while let Ok(AutoJob { chat, text, review }) = jobs.recv() {
+            let text = match review {
+                Some(check) => {
+                    // Some buyers write their review right after confirming.
+                    std::thread::sleep(REVIEW_PAUSE);
+                    if self.has_reviewed(&check) { check.instead } else { text }
+                }
+                None => text,
+            };
+            if text.is_empty() {
+                continue;
+            }
             let send = || {
                 let node = self.node_of(chat).ok_or_else(|| Error::Odd("chat".into()))?;
                 self.api.send_unseen(&node, &text)
@@ -625,15 +685,20 @@ impl Core {
             let c = self.cfg();
             (c.on_paid.clone(), c.on_done.clone())
         };
-        for (orders, auto) in [(paid, on_paid), (done, on_done)] {
+        for (orders, auto, asks) in [(paid, on_paid, false), (done, on_done, true)] {
             for o in orders.iter().filter(|_| auto.on) {
-                let chat = {
+                let (chat, orders) = {
                     let st = self.st();
                     let me = st.me.as_ref().map_or(0, |m| m.id);
-                    st.chats.iter().find(|c| peer_of(&c.node, me) == Some(o.who_id)).map(|c| (c.id, c.name.clone()))
+                    let chat = st.chats.iter().find(|c| peer_of(&c.node, me) == Some(o.who_id)).map(|c| (c.id, c.name.clone()));
+                    let earlier =
+                        st.sales.iter().filter(|(id, s)| s.who_id == o.who_id && **id != o.id).map(|(id, _)| id.clone());
+                    (chat, std::iter::once(o.id.clone()).chain(earlier).take(100).collect())
                 };
                 if let Some((chat, name)) = chat {
-                    self.write_by_itself(chat, &auto.text, &name, Some(o));
+                    let check =
+                        asks.then(|| ReviewCheck { buyer: o.who_id, orders, instead: self.cfg().on_done_reviewed.clone() });
+                    self.write_by_itself(chat, &auto.text, &name, Some(o), check);
                 }
             }
         }
