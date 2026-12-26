@@ -209,11 +209,15 @@ impl Client {
     }
 
     fn api<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        self.api_with("GET", path, Body::None)
+    }
+
+    fn api_with<T: for<'de> Deserialize<'de>>(&self, method: &str, path: &str, body: Body<'_>) -> Result<T> {
         #[derive(Deserialize)]
         struct Envelope<T> {
             data: Option<T>,
         }
-        let (text, _) = self.call("GET", path, Body::None, false)?;
+        let (text, _) = self.call(method, path, body, false)?;
         serde_json::from_str::<Envelope<T>>(&text)
             .map_err(|e| Error::Odd(e.to_string()))?
             .data
@@ -357,6 +361,24 @@ impl Client {
             return Err(Error::Auth);
         }
         Ok(parse_orders(&text, funpay_today()))
+    }
+
+    /// Whether the buyer left a review on any of these orders (at most 100).
+    pub fn any_reviewed(&self, orders: &[String]) -> Result<bool> {
+        let ask = json!({"order_uids": orders, "include": ["review"]}).to_string();
+        match self.api_with::<Value>("POST", "api/orders/get", Body::Bytes(ask.as_bytes(), "application/json".into())) {
+            Ok(v) if v.is_object() => Ok(any_review(&v)),
+            Err(e @ (Error::Slow(_) | Error::Net(_))) => Err(e),
+            // Should that change one day, the order's page shows the same.
+            _ => {
+                for id in orders.iter().take(3) {
+                    if page_has_review(&self.call("GET", &format!("orders/{id}/"), Body::None, false)?.0) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
     }
 
     pub fn finances(&self, kind: MoneyKind, user: i64, next: Option<&str>) -> Result<Finances> {
