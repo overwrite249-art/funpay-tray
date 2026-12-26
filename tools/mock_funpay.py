@@ -10,6 +10,8 @@ debug builds and with `--features mock`. Extra paths for scripts:
   /mock/stranger?name=New&text=hi   someone writes for the first time
   /mock/order?buyer=42&id=NEW00001  a buyer pays for an order
   /mock/confirm?id=NEW00001         the buyer confirms it
+  /mock/review?id=NEW00001          the buyer leaves a review
+  /mock/picture?chat=101&w=1600&h=1000   a buyer sends a picture
   /mock/update?version=9.9.9&file=x.exe   a new release of the app; it asks for
                                     these at FUNPAY_TRAY_UPDATES=http://127.0.0.1:8099/updates
   /mock/log                         what the app asked for
@@ -20,12 +22,14 @@ import json
 import sys
 import threading
 import time
+import struct
 import urllib.parse as up
+import zlib
 from html import escape
 
 ME, KEY, CSRF = 7, "testkey1234", "csrf-token-1"
 lock = threading.Lock()
-state = {"mode": "off", "log": [], "msg": 1000, "raised": {}, "posts": [], "orders": [], "orders_tag": 1, "release": None}
+state = {"mode": "off", "log": [], "msg": 1000, "raised": {}, "posts": [], "orders": [], "orders_tag": 1, "release": None, "reviewed": []}
 
 PEOPLE = {
     101: (42, "Marta_K", ["Привіт! Золото ще є в наявності?", "Так, до 50 000. Скільки потрібно?", "20 000, сервер Kazzak",
@@ -83,6 +87,19 @@ def add(cid, author, text, image=None):
         m["image"] = image
     chats[cid]["log"].append(m)
     return m
+
+
+def picture(w, h):
+    """A PNG with a frame and a grid, so scaling and moving are easy to see."""
+    rows = []
+    for y in range(h):
+        row = bytearray(b"\0")
+        for x in range(w):
+            edge = min(x, y, w - 1 - x, h - 1 - y) < 12
+            row += b"\xe0\x40\x30" if edge else b"\xff\xff\xff" if x % 100 < 3 or y % 100 < 3 else bytes((40, 60 + 120 * x // w, 90 + 120 * y // h))
+        rows.append(bytes(row))
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(rows))) + part(b"IEND", b"")
 
 
 def orders_page():
@@ -146,6 +163,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.mock(path[5:], q)
             if path.startswith("updates/"):
                 return self.updates(path[8:])
+            if path.startswith("pic/"):
+                assert "Cookie" not in self.headers, "the key must not go to the picture host"
+                state["log"].append(f"GET {path}")
+                return self.reply(picture(*map(int, path[4:-4].split("x")[:2])), kind="image/png")
             state["log"].append(f"{self.command} {path}")
             if state["mode"] != "off":
                 return self.reply("busy", int(state["mode"]), "text/plain")
@@ -170,6 +191,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif what == "confirm":
             next(o for o in state["orders"] if o["id"] == q["id"])["open"] = False
             state["orders_tag"] += 1
+        elif what == "review":
+            state["reviewed"].append(q["id"])
+        elif what == "picture":
+            cid = int(q["chat"])
+            add(cid, chats[cid]["uid"], "", f"http://127.0.0.1:{self.server.server_port}/pic/{q.get('w', 1600)}x{q.get('h', 1000)}.png")
         elif what == "update":
             state["release"] = (q["version"], open(q["file"], "rb").read())
         elif what == "log":
@@ -196,6 +222,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply({"status": "SUCCESS", "data": {"user_id": ME, "username": "Maksym", "locale": "ru", "currency": "UAH", "banned": False,
                                                               "session": {"csrf_token": CSRF}, "balances": {"RUB": {"amount": "1250.5"}, "USD": {"amount": 34}, "EUR": {"amount": 0}}}},
                               headers=[("Set-Cookie", "PHPSESSID=sess1; path=/; HttpOnly")])
+        if path == "api/orders/get":
+            ask = json.loads(body)
+            assert self.headers["Content-Type"] == "application/json" and ask["include"] == ["review"]
+            state["posts"].append({"reviews of": ask["order_uids"]})
+            return self.reply({"status": "SUCCESS", "data": {i: {"order_uid": i, "review": {
+                "text": "ok" if i in state["reviewed"] else None, "rating": 5 if i in state["reviewed"] else None, "reply": None, "hidden": False}} for i in ask["order_uids"]}})
         if path == "api/catalog/get":
             return self.reply({"status": "SUCCESS", "data": {"games": [
                 {"game_id": 1, "name": "World of Warcraft", "sections": [{"type_id": "lot", "local_id": 210, "name": "Послуги"}, {"type_id": "lot", "local_id": 211, "name": "Предмети"}, {"type_id": "chip", "local_id": 2, "name": "Золото"}]},
