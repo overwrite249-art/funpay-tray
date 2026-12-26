@@ -140,6 +140,14 @@ if ($window.Count -eq 1) {
     Shot 'picture-pasted'
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
     Need ((Mock 'log') -match '"image": 777') 'pasting a screenshot and sending it'
+    # A picture from the buyer opens inside the window.
+    Mock 'picture?chat=101&w=800&h=500' | Out-Null
+    Start-Sleep 8
+    Click ($r.Left + 430) ($r.Bottom - 170)
+    Start-Sleep 4
+    Shot 'photo-opened'
+    Need ((Mock 'log') -match 'GET pic/800x500.png') 'the picture is shown in the app'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
     $window[0].CloseMainWindow() | Out-Null; Start-Sleep 4
 }
 

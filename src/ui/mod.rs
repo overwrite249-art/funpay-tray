@@ -5,6 +5,7 @@ mod finances;
 mod kit;
 mod orders;
 mod pages;
+mod photo;
 
 use crate::config::Config;
 use crate::i18n::t;
@@ -13,6 +14,7 @@ use crate::platform::{self, Pick};
 use crate::theme::{Pattern, Theme};
 use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use kit::{Icon, Images, bold, c, regular};
+use photo::Photo;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::rc::Rc;
@@ -177,6 +179,7 @@ pub struct App {
     link: Option<String>,
     /// The chat whose note is being edited, and the text so far.
     note_edit: Option<(i64, String)>,
+    photo: Option<Photo>,
     update: Update,
     pasted: u32,
     note: Option<(String, f64)>,
@@ -248,6 +251,7 @@ impl App {
             theme_code_error: false,
             link: None,
             note_edit: None,
+            photo: None,
             update: Update::Idle,
             pasted: 0,
             note: None,
@@ -779,9 +783,13 @@ impl App {
             self.page = Page::Chats;
             ctx.memory_mut(|m| m.request_focus(egui::Id::unique("chat-search")));
         }
+        if self.page != Page::Chats {
+            self.photo = None;
+        }
         if self.page == Page::Chats
             && self.link.is_none()
             && self.note_edit.is_none()
+            && self.photo.is_none()
             && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
