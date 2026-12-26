@@ -29,6 +29,11 @@ fn fill_in(template: &str, name: &str, me: &str) -> String {
     fill(template, &[("{name}", name), ("{me}", me)])
 }
 
+/// Where the picture shown in the conversation comes from.
+pub(super) fn small_key(m: &Msg, full: &str) -> String {
+    if full.starts_with("http") { m.image_thumb.clone().unwrap_or_else(|| full.to_owned()) } else { format!("file:{full}") }
+}
+
 /// Saves a pasted screenshot where the service can pick it up.
 fn save_pasted(image: &egui::ColorImage, n: u32) -> Option<String> {
     let path = std::env::temp_dir().join(format!("funpay-tray-paste-{}-{n}.png", std::process::id()));
@@ -275,6 +280,7 @@ impl App {
         ui.painter().hline(head.response.rect.x_range(), head.response.rect.bottom() - 0.5, line);
         ui.painter().hline(foot.response.rect.x_range(), foot.response.rect.top() + 0.5, line);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.messages(ui, chat, &mut thread));
+        self.viewer(ui.ctx(), &thread);
 
         // Files dropped on the conversation are attached, not sent.
         if let Some(path) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
@@ -608,8 +614,7 @@ impl App {
     /// Lays out a message's text or picture without painting it yet.
     fn body(&mut self, ui: &Ui, th: &Theme, m: &Msg, ink: Rgb, under: Rgb, width: f32) -> Body {
         if let Some(full) = &m.image {
-            let src = m.image_thumb.as_ref().unwrap_or(full);
-            let key = if full.starts_with("http") { src.clone() } else { format!("file:{full}") };
+            let key = small_key(m, full);
             let tex = self.images.get(ui.ctx(), &key, 640);
             let size = tex.as_ref().map_or(vec2(180.0, 100.0), |x| {
                 let s = x.resolution_vec2();
@@ -653,8 +658,8 @@ impl App {
             let r = ui
                 .interact(area, ui.scope_id().with(("img", m.id)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if let Some(full) = m.image.as_ref().filter(|f| r.clicked() && kit::trusted_host(f)) {
-                platform::open_url(full);
+            if r.clicked() {
+                self.photo = Some(Photo::new(m.id));
             }
             return;
         }
