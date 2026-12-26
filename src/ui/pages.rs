@@ -506,6 +506,25 @@ impl App {
                     });
                 }
             }
+            if self.cfg.on_done.on {
+                ui.horizontal(|ui| {
+                    ui.add_space(28.0);
+                    kit::muted(
+                        ui,
+                        &th,
+                        t(
+                            "Buyers who already left you a review get this instead. Leave it empty to send them nothing.",
+                            "Хто вже залишав вам відгук, отримає натомість це. Порожнє поле: нічого не надсилати.",
+                        ),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(28.0);
+                    let w = ui.available_width() - 40.0;
+                    let hint = t("Nothing is sent", "Нічого не надсилається");
+                    ui.push_id("reviewed", |ui| kit::field(ui, &th, &mut self.cfg.on_done_reviewed, hint, w));
+                });
+            }
         });
     }
 
