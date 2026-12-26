@@ -158,6 +158,8 @@ pub enum Icon {
     Download,
     Pin,
     Note,
+    Back,
+    Next,
 }
 
 /// Icons are strokes on a 24-unit grid.
@@ -217,6 +219,8 @@ pub fn icon(p: &Painter, rect: Rect, which: Icon, color: Color32) {
         }
         Icon::Play => closed(&[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0)]),
         Icon::Check => line(&[(5.0, 12.8), (10.0, 17.5), (19.0, 7.0)]),
+        Icon::Back => line(&[(15.0, 5.0), (8.0, 12.0), (15.0, 19.0)]),
+        Icon::Next => line(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
         Icon::Pin => {
             closed(&[(9.0, 4.0), (15.0, 4.0), (14.4, 10.0), (17.5, 14.0), (6.5, 14.0), (9.6, 10.0)]);
             line(&[(12.0, 14.0), (12.0, 20.5)]);
@@ -612,6 +616,11 @@ impl Images {
         }
     }
 
+    /// Lets go of the large versions once the viewer is closed.
+    pub fn drop_full(&mut self) {
+        self.slots.retain(|url, _| !url.ends_with(FULL));
+    }
+
     pub fn failed(&self, url: &str) -> bool {
         matches!(self.slots.get(url), Some(Slot::Failed))
     }
@@ -627,18 +636,22 @@ pub fn trusted_host(url: &str) -> bool {
     ["funpay.com", "sfunpay.com"].iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
 }
 
+/// Marks the large version of a picture, for the viewer.
+pub const FULL: &str = "#full";
+
 fn load(agent: &ureq::Agent, j: &Job) -> Option<ColorImage> {
-    let bytes = if let Some(path) = j.url.strip_prefix("file:") {
+    let url = j.url.strip_suffix(FULL).unwrap_or(&j.url);
+    let bytes = if let Some(path) = url.strip_prefix("file:") {
         std::fs::read(path).ok()?
     } else {
-        if !trusted_host(&j.url) {
+        if !trusted_host(url) {
             return None;
         }
-        let mut res = agent.get(&j.url).call().ok()?;
+        let mut res = agent.get(url).call().ok()?;
         if !res.status().is_success() {
             return None;
         }
-        res.body_mut().with_config().limit(12 * 1024 * 1024).read_to_vec().ok()?
+        res.body_mut().with_config().limit(24 * 1024 * 1024).read_to_vec().ok()?
     };
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();

@@ -342,6 +342,40 @@ pub fn is_paid_order(text: &str) -> bool {
     text.contains('#') && ["оплатил заказ", "оплатив замовлення", "has paid for order"].iter().any(|p| text.contains(p))
 }
 
+/// Looks for a review in the answer of `api/orders/get`. FunPay may include an
+/// empty one; only stars or words count, not the seller's own reply.
+pub fn any_review(orders: &Value) -> bool {
+    orders.as_object().into_iter().flat_map(|o| o.values()).any(|o| {
+        let r = &o["review"];
+        num(&r["rating"]).is_some_and(|n| n > 0.0) || r["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+    })
+}
+
+/// The same from an order's page, where stars only exist once there is a review.
+pub fn page_has_review(html: &str) -> bool {
+    Doc::parse(html).find("", "order-review").is_some_and(|r| r.find("", "rating").is_some())
+}
+
+/// FunPay's notice that a buyer wrote (`true`) or deleted (`false`) a review.
+pub fn review_notice(text: &str) -> Option<bool> {
+    let has = |any: &[&str]| any.iter().any(|p| text.contains(p));
+    if !text.contains('#') {
+        None
+    } else if has(&["удалил отзыв к заказу", "has deleted their feedback", "видалив відгук"]) {
+        Some(false)
+    } else {
+        has(&[
+            "написал отзыв к заказу",
+            "изменил отзыв к заказу",
+            "has given feedback",
+            "has edited their feedback",
+            "написав відгук",
+            "змінив відгук",
+        ])
+        .then_some(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +417,27 @@ mod tests {
         assert_eq!(m[2].image.as_deref(), Some("https://x/full.png"));
         assert_eq!(m[2].image_thumb.as_deref(), Some("https://x/t.png"));
         assert!(is_paid_order(&m[3].text));
+    }
+
+    #[test]
+    fn reviews() {
+        let order = |review: Value| json!({"ABCD1234": {"order_uid": "ABCD1234", "review": review}});
+        assert!(any_review(&order(json!({"text": "ok", "rating": 5, "reply": null, "hidden": false}))));
+        assert!(any_review(&order(json!({"text": "", "rating": 4, "reply": null, "hidden": true}))));
+        assert!(!any_review(&order(json!({"text": null, "rating": null, "reply": "thanks", "hidden": false}))));
+        assert!(!any_review(&order(Value::Null)) && !any_review(&json!({})));
+
+        // Taken from a real order page without a review.
+        let empty = r#"<div class="order-review"><h5>Отзыв</h5><div class="review-container" data-rating-max="5"><div class="review-item-row"><div class="review-item-text"><span class="text-muted review-empty-text">Отсутствует.</span></div></div></div></div>"#;
+        assert!(!page_has_review(empty));
+        assert!(page_has_review(
+            r#"<div class="order-review"><div class="review-item-rating"><div class="rating"><div class="rating5"></div></div></div></div>"#
+        ));
+
+        assert_eq!(review_notice("Покупатель Bob написал отзыв к заказу #ABCD1234."), Some(true));
+        assert_eq!(review_notice("The buyer Bob has deleted their feedback to the order #ABCD1234."), Some(false));
+        assert_eq!(review_notice("Продавец Al ответил на отзыв к заказу #ABCD1234."), None);
+        assert_eq!(review_notice("можно отзыв?"), None);
     }
 
     #[test]
