@@ -67,6 +67,9 @@ pub struct Config {
     pub auto_raise: bool,
     /// Sections the user excluded from raising.
     pub raise_skip: Vec<i64>,
+    /// Sections with own offers. FunPay's profile doesn't list one where
+    /// everything is switched off.
+    pub offer_sections: Vec<crate::offers::Section>,
     pub muted: Vec<i64>,
     pub templates: Vec<Template>,
     pub theme: String,
@@ -110,6 +113,7 @@ impl Default for Config {
             notes: BTreeMap::new(),
             auto_raise: false,
             raise_skip: vec![],
+            offer_sections: vec![],
             muted: vec![],
             templates: vec![
                 Template {
