@@ -402,12 +402,28 @@ impl Client {
         if next.is_none() && !text.contains("user-link-name") {
             return Err(Error::Auth);
         }
-        // Later pages may arrive wrapped in JSON.
-        let text = match serde_json::from_str::<Value>(&text) {
-            Ok(v) if v["html"].is_string() => v["html"].as_str().unwrap_or_default().to_owned(),
-            _ => text,
-        };
-        Ok(parse_finances(&text))
+        Ok(parse_finances(&unwrapped(text)))
+    }
+
+    /// Reviews of this account, newest first; `stars` 0 means all. The first
+    /// page is the profile itself, which also has the rating.
+    pub fn reviews(&self, user: i64, stars: u8, next: Option<&str>) -> Result<Reviews> {
+        let mut rating = None;
+        if stars == 0 && next.is_none() {
+            let (text, _) = self.call("GET", &format!("users/{user}/"), Body::None, false)?;
+            if !text.contains("user-link-name") {
+                return Err(Error::Auth);
+            }
+            let page = parse_reviews(&text);
+            if !page.items.is_empty() || page.rating.as_ref().is_none_or(|r| r.count == 0) {
+                return Ok(page);
+            }
+            rating = page.rating;
+        }
+        let filter = if stars == 0 { String::new() } else { stars.to_string() };
+        let form = format!("user_id={user}&continue={}&filter={filter}", encode(next.unwrap_or_default()));
+        let (text, _) = self.call("POST", "users/reviews", Body::Form(form), true)?;
+        Ok(Reviews { rating, ..parse_reviews(&unwrapped(text)) })
     }
 
     /// Sections where this account has regular offers.
@@ -457,6 +473,14 @@ impl Client {
         let (text, _) = self.call("POST", "lots/raise", Body::Form(form), true)?;
         let v: Value = serde_json::from_str(&text).map_err(|e| Error::Odd(e.to_string()))?;
         Ok(parse_raise(&v))
+    }
+}
+
+/// Further pages of a list may arrive wrapped in JSON.
+fn unwrapped(text: String) -> String {
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) if v["html"].is_string() => v["html"].as_str().unwrap_or_default().to_owned(),
+        _ => text,
     }
 }
 
