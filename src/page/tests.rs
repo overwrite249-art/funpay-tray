@@ -2,7 +2,7 @@ use super::*;
 
 // The markup is FunPay's own, shortened, with other names.
 const TOP: &str = r##"<!DOCTYPE html><html lang="uk"><head><title>Предмети Dota 2 / FunPay</title><script>var a = "<div id='content'>";</script></head>
-@LINE5@
+<body data-app-data='{"locale":"uk","csrf-token":"x1","userId":7}'><header id="header"><a href="/uk/">FunPay</a></header><section id="content-body">"##;
 const END: &str = r##"</section><footer id="footer"><a href="https://funpay.com/uk/pages/cookiePolicy">Cookie</a></footer>
 <div class="modal fade modal-cookie-consent"><form><input name="cc-option-analytics" type="checkbox"></form></div></body></html>"##;
 
@@ -251,7 +251,7 @@ fn conditions_in_every_likely_form() {
 #[test]
 fn settings_and_their_buttons() {
     let p = page(
-@LINE254@
+        r##"<div class="content-account-settings" id="content"><form method="post"><div class="form-group"><label for="em">Пошта</label><input id="em" name="email" value="a@b.c" disabled></div><div class="form-group"><label>Хто бачить</label><div class="radio"><label><input type="radio" name="see" value="1"> Усі</label></div><div class="radio"><label><input type="radio" name="see" value="2" checked> Ніхто</label></div></div><button class="btn btn-primary">Зберегти</button></form>
 <table><tr><td>Telegram</td><td><button type="button" class="btn btn-gray btn-notice-channel" data-channel="3" data-active="0">Увімкнути</button></td></tr></table>
 <div class="trade-lock-setting-box" data-user="7"><h4>Обмін</h4><div class="megaswitch"><div class="megaswitch-radio" data-value="0">Ні</div><div class="megaswitch-radio active" data-value="1">Так</div></div></div>
 <a href="javascript:void(0)" class="form-ajax-simple" data-action="https://funpay.com/chat/mute" data-fields="{&quot;node_id&quot;:41,&quot;mute&quot;:1}">Заблокувати</a></div>
@@ -281,7 +281,7 @@ fn withdrawal_from_the_data_of_the_script() {
     let data = r#"{"currencies":{"rub":{"name":"Рублі","channels":[{"extCurrency":"card","name":"Картка","feeInfo":"3%"},{"extCurrency":"fps","name":"СБП"}]},"usd":{"name":"Долари","channels":[]}},"extCurrencies":{"card":{"walletName":"Номер картки","wallets":["4111"]},"fps":{"walletName":"Телефон"}}}"#;
     let p = page(
         &format!(
-@LINE284@
+            r##"<div id="content"><div class="withdraw-box" data-data="{}"><form action="https://funpay.com/uk/withdraw/withdraw" method="post"><input type="hidden" name="csrf_token"><input type="hidden" name="preview" value="1"><select name="currency_id"><option value="rub"></option></select><select name="ext_currency_id"></select><input name="wallet"><input name="amount_int"><input name="amount_ext"></form></div></div>"##,
             data.replace('"', "&quot;")
         ),
         "account/balance",
