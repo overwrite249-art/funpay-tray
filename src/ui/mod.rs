@@ -3,10 +3,14 @@
 mod chats;
 mod finances;
 mod kit;
+mod offers;
+mod order;
 mod orders;
 mod pages;
 mod photo;
 mod reviews;
+mod site;
+mod withdraw;
 
 use crate::config::Config;
 use crate::i18n::t;
@@ -15,12 +19,16 @@ use crate::platform::{self, Pick};
 use crate::theme::{Pattern, Theme};
 use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use kit::{Icon, Images, bold, c, regular};
+use offers::OffersView;
+use order::OrderView;
 use photo::Photo;
 use reviews::ReviewList;
+use site::SiteView;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use withdraw::Withdrawal;
 
 pub fn run() {
     chats::forget_pasted();
@@ -64,6 +72,11 @@ enum Page {
     Purchases,
     Finances,
     Reviews,
+    Offers,
+    /// Any page of the site, the catalog to begin with.
+    Site,
+    /// One order; `order.id` says which.
+    Order,
     Raise,
     Themes,
     Settings,
@@ -172,6 +185,13 @@ pub struct App {
     reviews: ReviewList,
     /// Orders with a review that has not been shown yet.
     new_reviews: Vec<String>,
+    site: SiteView,
+    order: OrderView,
+    offers: OffersView,
+    cash: Withdrawal,
+    /// Which page waits for the answer to which request.
+    tickets: HashMap<u32, Page>,
+    next_ticket: u32,
     order_search: String,
     order_state: Option<OrderState>,
     raise: Vec<RaiseGroup>,
@@ -247,6 +267,12 @@ impl App {
             money: MoneyList::default(),
             reviews: ReviewList::default(),
             new_reviews: vec![],
+            site: SiteView::default(),
+            order: OrderView::default(),
+            offers: OffersView::default(),
+            cash: Withdrawal::default(),
+            tickets: HashMap::new(),
+            next_ticket: 0,
             order_search: String::new(),
             order_state: None,
             raise: vec![],
@@ -285,6 +311,11 @@ impl App {
                     self.money = MoneyList::default();
                     self.reviews = ReviewList::default();
                     self.new_reviews.clear();
+                    self.site = SiteView::default();
+                    self.order = OrderView::default();
+                    self.offers = OffersView::default();
+                    self.cash = Withdrawal::default();
+                    self.tickets.clear();
                     self.raise.clear();
                     self.raise_asked = false;
                 }
@@ -380,6 +411,25 @@ impl App {
                 }
             }
             ToUi::NewReviews(orders) => self.new_reviews = orders,
+            ToUi::Page { ticket, answer } => match self.tickets.remove(&ticket) {
+                Some(Page::Site) => self.got_page(ctx, ticket, answer),
+                Some(Page::Offers) => self.offers_doc(ctx, ticket, answer),
+                _ => {}
+            },
+            ToUi::Posted { ticket, answer } => match self.tickets.remove(&ticket) {
+                Some(Page::Site) => self.got_posted(ctx, ticket, answer),
+                Some(Page::Offers) => self.offers_posted(ctx, ticket, answer),
+                Some(Page::Order) => self.order_posted(ctx, ticket, answer),
+                _ => {}
+            },
+            ToUi::Order { id, answer } => self.got_order(ctx, id, answer),
+            ToUi::Desk(answer) => self.got_desk(answer),
+            ToUi::Cash { ticket, answer } => {
+                self.tickets.remove(&ticket);
+                self.got_cash(ctx, ticket, answer);
+            }
+            ToUi::Sections(answer) => self.got_sections(ctx, answer),
+            ToUi::Listing { path, answer } => self.got_listing(ctx, path, answer),
             ToUi::Raise { groups, busy, error } => {
                 self.raise = groups;
                 self.raise_busy = busy;
@@ -420,6 +470,38 @@ impl App {
         }
     }
 
+    /// Opens the conversation with somebody, or a public chat, by its textual id.
+    fn talk(&mut self, node: &str, name: &str) {
+        match self.chats.iter().find(|c| c.node == node).map(|c| c.id) {
+            Some(id) => {
+                self.page = Page::Chats;
+                self.open_chat(Some(id));
+            }
+            None => tell(&FromUi::Talk { node: node.to_owned(), name: name.to_owned() }),
+        }
+    }
+
+    /// A number for a request whose answer belongs to `page`.
+    fn ticket(&mut self, page: Page) -> u32 {
+        self.next_ticket += 1;
+        self.tickets.insert(self.next_ticket, page);
+        self.next_ticket
+    }
+
+    /// Asks for a page of the site; the answer comes back to `page`.
+    fn get_page(&mut self, page: Page, path: &str) -> u32 {
+        let ticket = self.ticket(page);
+        tell(&FromUi::GetPage { ticket, path: path.to_owned() });
+        ticket
+    }
+
+    /// Sends a form; the answer comes back to `page`.
+    fn post(&mut self, page: Page, action: &str, fields: Vec<(String, String)>) -> u32 {
+        let ticket = self.ticket(page);
+        tell(&FromUi::Post { ticket, action: action.to_owned(), fields });
+        ticket
+    }
+
     /// Shows a short note at the bottom of the window.
     fn say(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         self.note = Some((text.into(), ctx.input(|i| i.time) + 4.0));
@@ -442,6 +524,7 @@ impl App {
             Pick::Picture if self.page == Page::Themes => {
                 self.edit_theme(|t| t.picture = path);
             }
+            Pick::Picture if self.page == Page::Site => self.site_picture(path),
             Pick::Picture => {
                 if let Some(th) = self.open.and_then(|o| self.threads.get_mut(&o)) {
                     th.picture = Some(path);
@@ -550,21 +633,21 @@ impl App {
                 (Page::Purchases, t("Purchases", "Покупки"), String::new()),
                 (Page::Finances, t("Finances", "Фінанси"), String::new()),
                 (Page::Reviews, t("Reviews", "Відгуки"), count(self.new_reviews.len())),
-                (Page::Raise, t("Raise", "Підняття"), String::new()),
-                (Page::Themes, t("Themes", "Теми"), String::new()),
-                (Page::Settings, t("Settings", "Налаштування"), String::new()),
+                (Page::Offers, t("My offers", "Пропозиції"), String::new()),
+                (Page::Site, t("Games", "Ігри"), String::new()),
             ];
             let measure = |s: &str, size| ui.painter().layout_no_wrap(s.to_owned(), bold(size), c(th.text)).size().x;
             let extra_width = |s: &str| if s.is_empty() { 0.0 } else { measure(s, 12.0) + 5.0 };
             // What the tabs leave free, next to the bell and the picture on the right.
+            let more = measure(t("More", "Ще"), 14.0) + 14.0;
             let mut free =
-                bar.width() - 100.0 - tabs.iter().map(|(_, name, e)| measure(name, 14.0) + extra_width(e)).sum::<f32>();
+                bar.width() - 100.0 - more - tabs.iter().map(|(_, name, e)| measure(name, 14.0) + extra_width(e)).sum::<f32>();
             // The balance only where it doesn't squeeze the tabs.
-            if let Some(b) = balance.filter(|b| free - extra_width(b) >= 22.0 * tabs.len() as f32) {
+            if let Some(b) = balance.filter(|b| free - extra_width(b) >= 22.0 * (tabs.len() + 1) as f32) {
                 free -= extra_width(&b);
                 tabs[3].2 = b;
             }
-            let pad = (free / tabs.len() as f32).clamp(8.0, 22.0);
+            let pad = (free / (tabs.len() + 1) as f32).clamp(8.0, 22.0);
             for (page, name, extra) in tabs {
                 let on = self.page == page;
                 let font = if on { bold(14.0) } else { regular(14.0) };
@@ -590,10 +673,11 @@ impl App {
                     self.page = page;
                 }
             }
+            self.more_menu(ui, pad);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add_space(12.0);
-                let (rect, r) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                let (rect, r) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                 kit::face(ui, &th, &mut self.images, &self.me.avatar, &self.me.name, rect.shrink(1.0), None);
                 let (color, state) = match &self.conn {
                     Conn::Online => (kit::good(&th), t("Online", "Онлайн")),
@@ -602,7 +686,9 @@ impl App {
                     Conn::SignedOut | Conn::BadKey | Conn::Blocked => (kit::bad(&th), t("Offline", "Офлайн")),
                 };
                 kit::dot(ui.painter(), rect.right_bottom() - Vec2::splat(6.0), 4.5, color, c(th.base));
-                r.on_hover_text(format!("{}\n{state}", self.me.name));
+                if r.on_hover_text(format!("{}\n{state}", self.me.name)).clicked() {
+                    self.go(&format!("users/{}/", self.me.id));
+                }
                 let muted = self.muted();
                 let (ic, tip) = if muted {
                     (
@@ -620,6 +706,62 @@ impl App {
                     ui.label(egui::RichText::new(state).size(13.0).color(c(th.muted)));
                 }
             });
+        });
+    }
+
+    /// What doesn't fit into the bar: the app's own pages and the site's menu.
+    fn more_menu(&mut self, ui: &mut Ui, pad: f32) {
+        let th = self.theme.clone();
+        let here = [Page::Raise, Page::Themes, Page::Settings].contains(&self.page);
+        let text = |ui: &Ui, strong: bool, ink| {
+            let font = if strong { bold(14.0) } else { regular(14.0) };
+            ui.painter().layout_no_wrap(t("More", "Ще").to_owned(), font, ink)
+        };
+        let height = ui.available_height();
+        let wide = text(ui, true, c(th.text)).size().x + 14.0;
+        let (rect, r) = ui.allocate_exact_size(vec2(wide + pad, height), Sense::click());
+        let ink = c(if here || r.hovered() || r.has_focus() { th.text } else { th.muted });
+        let g = text(ui, here, ink);
+        let at = pos2(rect.left() + pad / 2.0, rect.center().y - g.size().y / 2.0);
+        let tip = pos2(at.x + g.size().x + 9.0, rect.center().y + 1.5);
+        let p = ui.painter();
+        p.line(vec![tip + vec2(-3.5, -2.0), tip + vec2(0.0, 1.5), tip + vec2(3.5, -2.0)], Stroke::new(1.5, ink));
+        p.galley(at, g, ink);
+        if here {
+            p.hline(at.x..=rect.right() - pad / 2.0, rect.bottom() - 1.5, Stroke::new(3.0, c(th.accent)));
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("More", "Ще")));
+        egui::Popup::menu(&r).show(|ui| {
+            ui.set_min_width(210.0);
+            for (page, name) in [
+                (Page::Raise, t("Raise offers", "Підняття пропозицій")),
+                (Page::Themes, t("Themes", "Теми")),
+                (Page::Settings, t("App settings", "Налаштування застосунку")),
+            ] {
+                if ui.button(name).clicked() {
+                    self.page = page;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for (path, name) in [
+                (format!("users/{}/", self.me.id), t("My profile", "Мій профіль")),
+                ("account/settings".into(), t("Account settings", "Налаштування акаунту")),
+                ("account/notices".into(), t("Notifications on FunPay", "Сповіщення FunPay")),
+                ("chat/?node=flood".into(), t("Public chat", "Загальний чат")),
+                ("trade/info".into(), t("Rules", "Правила")),
+                ("promo/lootery".into(), t("Lottery", "Лутерея")),
+            ] {
+                if ui.button(name).clicked() {
+                    self.go(&path);
+                    ui.close();
+                }
+            }
+            // Support has its own site and its own sign-in.
+            if ui.button(t("Support (in the browser)", "Підтримка (у браузері)")).clicked() {
+                platform::open_url("https://support.funpay.com/tickets/new");
+                ui.close();
+            }
         });
     }
 
@@ -715,6 +857,7 @@ impl App {
     fn overlays(&mut self, ctx: &egui::Context) {
         let th = self.theme.clone();
         self.note_window(ctx);
+        self.withdrawal(ctx);
         if let Some((text, until)) = self.note.clone() {
             let left = until - ctx.input(|i| i.time);
             if left <= 0.0 {
@@ -736,6 +879,10 @@ impl App {
                             });
                     });
             }
+        }
+        // FunPay's own pages open here; `go` puts back what leads elsewhere.
+        if let Some(url) = self.link.take() {
+            self.go(&url);
         }
         // Scam links are common in marketplace chats, so show where a link leads first.
         if let Some(url) = self.link.clone() {
@@ -796,9 +943,11 @@ impl App {
             (Key::Num3, Page::Purchases),
             (Key::Num4, Page::Finances),
             (Key::Num5, Page::Reviews),
-            (Key::Num6, Page::Raise),
-            (Key::Num7, Page::Themes),
-            (Key::Num8, Page::Settings),
+            (Key::Num6, Page::Offers),
+            (Key::Num7, Page::Site),
+            (Key::Num8, Page::Raise),
+            (Key::Num9, Page::Themes),
+            (Key::Num0, Page::Settings),
         ] {
             if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
                 self.page = page;
@@ -843,6 +992,7 @@ impl eframe::App for App {
             self.receive(ctx, m);
         }
         self.images.update(ctx);
+        self.offers_tick(ctx);
         while let Ok((what, path)) = self.picks.1.try_recv() {
             if let Some(path) = path {
                 self.picked(ctx, what, path);
@@ -891,6 +1041,9 @@ impl eframe::App for App {
             }
             Page::Finances => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.finances_page(ui))),
             Page::Reviews => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.reviews_page(ui))),
+            Page::Offers => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.offers_page(ui))),
+            Page::Site => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.site_page(ui))),
+            Page::Order => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.order_page(ui))),
             Page::Raise => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.raise_page(ui))),
             Page::Themes => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.themes_page(ui))),
             Page::Settings => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.settings_page(ui))),
