@@ -29,6 +29,11 @@ pub fn bad(t: &Theme) -> Color32 {
     if t.dark() { Color32::from_rgb(0xff, 0x7d, 0x7d) } else { Color32::from_rgb(0xb9, 0x24, 0x2e) }
 }
 
+/// The color of rating stars.
+pub fn star(t: &Theme) -> Color32 {
+    if t.dark() { Color32::from_rgb(0xff, 0xc2, 0x4a) } else { Color32::from_rgb(0xc9, 0x7a, 0x00) }
+}
+
 pub fn install_fonts(ctx: &Context, mono: bool) {
     let mut f = egui::FontDefinitions::default();
     let fallback = f.families[&FontFamily::Proportional].clone();

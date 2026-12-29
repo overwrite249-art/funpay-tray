@@ -93,8 +93,10 @@ Need ((Test-Path $key) -and -not ((Get-Content $key -Raw) -match 'testkey')) 'th
 "      window:  $(Memory $window[0])"
 
 $n = 1
-foreach ($page in 'messages', 'sales', 'purchases', 'finances', 'raise', 'themes', 'settings') {
+foreach ($page in 'messages', 'sales', 'purchases', 'finances', 'reviews', 'raise', 'themes', 'settings') {
+    if ($page -eq 'reviews') { Mock 'log' | Out-Null }
     [System.Windows.Forms.SendKeys]::SendWait("^$n"); Start-Sleep 3; Shot "$n-$page"
+    if ($page -eq 'reviews') { Need ((Mock 'log') -match 'GET users/7') 'the reviews are loaded' }
     $n++
 }
 "      window after all pages: $(Memory $window[0])"
