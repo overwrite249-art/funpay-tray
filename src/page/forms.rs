@@ -290,7 +290,7 @@ impl Reader {
             f.value = if e.tag() == "textarea" { text.strip_prefix('\n').unwrap_or(&text).to_owned() } else { attr("value") };
             f.kind = match kind.as_str() {
                 "textarea" => FieldKind::Long,
-@LINE293@
+                "password" => FieldKind::Secret,
                 _ => FieldKind::Line,
             };
             f.hint = hint.clone();
@@ -441,7 +441,7 @@ impl Reader {
         if text.is_empty() || action.is_empty() {
             return;
         }
-@LINE444@
+        let mut list = vec![secret("csrf_token", String::new())];
         list.extend(fields.iter().filter(|f| f.0 != "csrf_token").map(|(k, v)| secret(k, v.clone())));
         let button = Button { sure: sure(action, &text, ""), text, main, ..Button::default() };
         self.flush();
@@ -495,7 +495,7 @@ impl Reader {
         if radios.is_empty() || action.is_empty() {
             return;
         }
-@LINE498@
+        let mut fields = vec![secret("csrf_token", String::new())];
         if user != 0 {
             fields.push(secret("userId", user.to_string()));
         }
