@@ -38,7 +38,7 @@ pub fn parse_home(text: &str) -> Option<(Me, String, String)> {
 fn css_url(style: &str) -> Option<String> {
     let s = &style[style.find("url(")? + 4..];
     let u = s[..s.find(')')?].trim_matches(['"', '\'', ' ']);
-    Some(if u.starts_with('/') { format!("{BASE}{u}") } else { u.to_owned() })
+    Some(absolute(u.to_owned()))
 }
 
 pub fn parse_chats(html: &str) -> Vec<Chat> {
@@ -228,6 +228,96 @@ pub fn parse_finances(html: &str) -> Finances {
     Finances { balances, items, next: next_page(&doc) }
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub struct Reviews {
+    pub rating: Option<Rating>,
+    pub items: Vec<Review>,
+    pub next: Option<String>,
+}
+
+/// Reads the reviews on a profile page or on a further page of them.
+pub fn parse_reviews(html: &str) -> Reviews {
+    let doc = Doc::parse(html);
+    let items = doc
+        .find_all("", "review-item")
+        .map(|r| {
+            let text = |class| r.find("", class).map(|e| lines(&e.text())).unwrap_or_default();
+            let photo = r.find("", "review-item-photo");
+            let who = r.find("", "media-user-name");
+            let link = |e: Option<El<'_, '_>>| {
+                let href = e?.find_all("a", "").find_map(|a| a.attr("href").filter(|h| h.contains("/users/")))?;
+                href.trim_end_matches('/').rsplit('/').next()?.parse().ok()
+            };
+            let avatar = photo.and_then(|p| {
+                let src = p.find("img", "").and_then(|i| i.attr("src"));
+                src.map(absolute).or_else(|| css_url(&p.find("", "avatar-photo")?.attr("style")?))
+            });
+            let date = text("review-item-date");
+            // `11 серпня 2022 о 18:12, 2 роки тому`: the exact part is enough.
+            let date_text = date.rsplit_once(", ").map(|(d, _)| d).filter(|d| d.contains(':')).unwrap_or(&date).to_owned();
+            // The answer may come with the form for changing it.
+            let reply = r
+                .find("", "review-compiled-reply")
+                .or_else(|| r.find("", "review-item-answer").filter(|a| a.find("textarea", "").is_none()))
+                .map(|e| lines(&e.text()));
+            Review {
+                stars: r.find("", "rating").and_then(stars).unwrap_or(0),
+                text: text("review-item-text"),
+                reply: reply.unwrap_or_default(),
+                who: who.map(|w| w.text_trim()).unwrap_or_default(),
+                who_id: link(who).or_else(|| link(photo)).unwrap_or(0),
+                avatar: avatar.unwrap_or_default(),
+                order: order_in(&text("review-item-order")),
+                date_text,
+                detail: text("review-item-detail"),
+            }
+        })
+        .collect();
+    let rating = doc.find("", "rating-value").and_then(|v| {
+        let share = |n: usize| {
+            let style = doc.find("", &format!("rating-full-item{n}"))?.find_all("", "").find_map(|e| e.attr("style"))?;
+            style.split_once("width:")?.1.split('%').next()?.trim().parse::<f32>().ok()
+        };
+        Some(Rating {
+            average: v.find("", "big")?.text_trim(),
+            count: doc.find("", "rating-full-count").and_then(|e| first_number(&e.text())).unwrap_or(0),
+            shares: [5, 4, 3, 2, 1].map(|n| share(n).unwrap_or(0.0).round().clamp(0.0, 100.0) as u8),
+        })
+    });
+    // The profile page has other lists; only this form continues the reviews.
+    let form = doc.find_all("form", "").find(|f| f.attr_raw("action").is_some_and(|a| a.contains("users/reviews")));
+    let next = form.and_then(|f| f.find_all("input", "").find(|i| i.attr_raw("name") == Some("continue"))?.attr("value"));
+    Reviews { rating, items, next: next.filter(|v| !v.is_empty()) }
+}
+
+/// `rating5` inside `rating` means five stars.
+fn stars(rating: El<'_, '_>) -> Option<u8> {
+    let class = |e: El<'_, '_>| e.attr_raw("class")?.trim().strip_prefix("rating")?.parse().ok();
+    rating.find_all("", "").find_map(class).filter(|n| (1..=5).contains(n))
+}
+
+/// Text as people see it: no indentation from the page's source.
+fn lines(s: &str) -> String {
+    let lines: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    clean_text(&lines.join("\n"))
+}
+
+fn absolute(url: String) -> String {
+    if url.starts_with('/') { format!("{BASE}{url}") } else { url }
+}
+
+/// `Всього 1 234 відгуки` to 1234.
+fn first_number(s: &str) -> Option<usize> {
+    let from = s.find(|c: char| c.is_ascii_digit())?;
+    let digits = s[from..].chars().take_while(|c| c.is_ascii_digit() || c.is_whitespace()).filter(char::is_ascii_digit);
+    digits.collect::<String>().parse().ok()
+}
+
+/// The order number after the first `#`.
+fn order_in(text: &str) -> String {
+    text.split_once('#').map(|(_, r)| r.chars().take_while(char::is_ascii_alphanumeric).collect()).unwrap_or_default()
+}
+
 fn next_page(doc: &Doc<'_>) -> Option<String> {
     doc.find_all("input", "")
         .find(|i| i.attr_raw("name") == Some("continue"))
@@ -356,24 +446,30 @@ pub fn page_has_review(html: &str) -> bool {
     Doc::parse(html).find("", "order-review").is_some_and(|r| r.find("", "rating").is_some())
 }
 
-/// FunPay's notice that a buyer wrote (`true`) or deleted (`false`) a review.
-pub fn review_notice(text: &str) -> Option<bool> {
+/// FunPay's notice that a buyer wrote (`true`) or deleted (`false`) a review,
+/// and the order it is about.
+pub fn review_notice(text: &str) -> Option<(bool, String)> {
     let has = |any: &[&str]| any.iter().any(|p| text.contains(p));
     if !text.contains('#') {
-        None
-    } else if has(&["удалил отзыв к заказу", "has deleted their feedback", "видалив відгук"]) {
-        Some(false)
-    } else {
-        has(&[
-            "написал отзыв к заказу",
-            "изменил отзыв к заказу",
-            "has given feedback",
-            "has edited their feedback",
-            "написав відгук",
-            "змінив відгук",
-        ])
-        .then_some(true)
+        return None;
     }
+    let left = if has(&["удалил отзыв", "has deleted their feedback", "видалив відгук"]) {
+        false
+    } else if has(&[
+        "написал отзыв",
+        "оставил отзыв",
+        "изменил отзыв",
+        "has given feedback",
+        "has edited their feedback",
+        "написав відгук",
+        "залишив відгук",
+        "змінив відгук",
+    ]) {
+        true
+    } else {
+        return None;
+    };
+    Some((left, order_in(text)))
 }
 
 #[cfg(test)]
@@ -434,10 +530,49 @@ mod tests {
             r#"<div class="order-review"><div class="review-item-rating"><div class="rating"><div class="rating5"></div></div></div></div>"#
         ));
 
-        assert_eq!(review_notice("Покупатель Bob написал отзыв к заказу #ABCD1234."), Some(true));
-        assert_eq!(review_notice("The buyer Bob has deleted their feedback to the order #ABCD1234."), Some(false));
+        let order = || "ABCD1234".to_owned();
+        assert_eq!(review_notice("Покупатель Bob написал отзыв к заказу #ABCD1234."), Some((true, order())));
+        assert_eq!(review_notice("Покупець Bob залишив відгук до замовлення #ABCD1234."), Some((true, order())));
+        assert_eq!(review_notice("The buyer Bob has deleted their feedback to the order #ABCD1234."), Some((false, order())));
+        assert_eq!(review_notice("Продавець Al змінив відповідь на відгук до замовлення #ABCD1234."), None);
         assert_eq!(review_notice("Продавец Al ответил на отзыв к заказу #ABCD1234."), None);
         assert_eq!(review_notice("можно отзыв?"), None);
+    }
+
+    #[test]
+    fn reviews_on_the_profile() {
+        // The markup of FunPay's own pages, shortened.
+        let html = r##"<div class="user-link-name">Me</div><form><input type="hidden" name="continue" value="WRONG"></form>
+<div class="rating-value text-nowrap"><span class="big">4.7</span> <span>из 5</span></div><div class="rating-full"><div class="rating-full-item5"><div class="rating-mini"></div><div class="rating-progress"><div style="width: 82%;"></div></div></div> <div class="rating-full-item1"><div class="rating-progress"><div style="width: 13.4%;"></div></div></div></div>
+<div class="rating-full-count"><a href="https://funpay.com/users/2/#reviews">Всего 1 415<br>
+ отзывов</a></div>
+<ul><li><span class="review-rating"><div class="rating"><div class="rating1"></div></div></span></li></ul>
+<div class="dyn-table"><div class="dyn-table-body"><div class="review-container"><div class="review-item"><div class="review-item-row"><div class="review-compiled-review">
+<div class="review-item-user"><div class="review-item-photo"><a href="https://funpay.com/users/42/"><img src="/img/layout/avatar.png" alt="" /></a></div>
+<div class="review-item-rating pull-right hidden-xs"><div class="rating"><div class="rating5"></div></div></div>
+<div class="media-user-name"><a href="https://funpay.com/users/42/">Buyer1</a></div><div class="review-item-order"><a href="https://funpay.com/orders/Z6ELKTKG/">Заказ
+   #Z6ELKTKG</a></div><div class="review-item-date">11 августа 2022 в 18:12, 2 года назад</div><div class="review-item-detail">Dota 2, 100 ₽</div></div>
+<div class="review-item-text">
+   Быстро &amp; без траблов.<br>
+   Спасибо </div></div></div>
+<div class="review-item-row"><div class="h5 mb5">Ответ продавца</div><div class="review-item-answer review-compiled-reply"><div>Обращайтесь</div></div></div></div></div>
+<div class="review-container"><div class="review-item"><div class="review-item-user"><div class="review-item-photo"><img src="https://sfunpay.com/s/avatar/a.jpg"></div><div class="rating"><div class="rating2"></div></div><div class="review-item-date">В этом месяце</div><div class="review-item-detail">Dota 2, 10 ₽</div></div><div class="review-item-text"></div></div></div></div></div>
+<form method="post" class="dyn-table-form" action="https://funpay.com/users/reviews"><input type="hidden" name="user_id" value="7"><input type="hidden" name="continue" value="NEXT1"><input type="hidden" name="filter" value=""></form>"##;
+        let r = parse_reviews(html);
+        assert_eq!(r.rating, Some(Rating { average: "4.7".into(), count: 1415, shares: [82, 0, 0, 0, 13] }));
+        assert_eq!(r.next.as_deref(), Some("NEXT1"));
+        assert_eq!(r.items.len(), 2);
+        let a = &r.items[0];
+        assert_eq!((a.stars, a.text.as_str(), a.reply.as_str()), (5, "Быстро & без траблов.\nСпасибо", "Обращайтесь"));
+        assert_eq!((a.who.as_str(), a.who_id, a.order.as_str()), ("Buyer1", 42, "Z6ELKTKG"));
+        assert_eq!((a.date_text.as_str(), a.detail.as_str()), ("11 августа 2022 в 18:12", "Dota 2, 100 ₽"));
+        assert_eq!(a.avatar, "https://funpay.com/img/layout/avatar.png");
+        let b = &r.items[1];
+        assert_eq!((b.stars, b.text.as_str(), b.who.as_str(), b.who_id, b.order.as_str()), (2, "", "", 0, ""));
+        assert_eq!((b.date_text.as_str(), b.avatar.as_str()), ("В этом месяце", "https://sfunpay.com/s/avatar/a.jpg"));
+
+        let last = parse_reviews(r#"<form action="https://funpay.com/uk/users/reviews"><input name="continue" value=""></form>"#);
+        assert_eq!(last, Reviews::default());
     }
 
     #[test]

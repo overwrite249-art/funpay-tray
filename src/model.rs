@@ -151,6 +151,33 @@ pub struct Buyer {
     pub spent: String,
 }
 
+/// What a buyer wrote about this account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    /// 1 to 5, or 0 if FunPay didn't say.
+    pub stars: u8,
+    pub text: String,
+    /// What this account answered.
+    pub reply: String,
+    /// Empty where FunPay keeps the buyer or the order to itself.
+    pub who: String,
+    pub who_id: i64,
+    pub avatar: String,
+    pub order: String,
+    pub date_text: String,
+    /// Game and price, `Dota 2, 100 ₽`.
+    pub detail: String,
+}
+
+/// The account's rating as shown on its profile.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rating {
+    pub average: String,
+    pub count: usize,
+    /// Percent of reviews with five stars, four stars and so on.
+    pub shares: [u8; 5],
+}
+
 /// The other person's id in a private chat id like `users-7-42`.
 pub fn peer_of(node: &str, me: i64) -> Option<i64> {
     let (a, b) = node.strip_prefix("users-")?.split_once('-')?;
@@ -210,6 +237,17 @@ pub enum ToUi {
         more: bool,
         error: Option<String>,
     },
+    Reviews {
+        /// Only reviews with this many stars; 0 means all.
+        stars: u8,
+        rating: Option<Rating>,
+        items: Vec<Review>,
+        append: bool,
+        more: bool,
+        error: Option<String>,
+    },
+    /// Orders that got a review since the list of reviews was last loaded.
+    NewReviews(Vec<String>),
     Raise {
         groups: Vec<RaiseGroup>,
         busy: bool,
@@ -233,6 +271,7 @@ pub enum FromUi {
     SendImage { chat: i64, path: String, tmp: i64 },
     Orders { side: Side, more: bool },
     Finances { kind: MoneyKind, more: bool },
+    Reviews { stars: u8, more: bool },
     RefreshLots,
     RaiseNow,
     SetCfg(Box<Config>),
