@@ -4,7 +4,7 @@ use crate::api::{self, Client, Error};
 use crate::config::{self, Config};
 use crate::i18n::t;
 use crate::model::*;
-use crate::{platform, update};
+use crate::{offers, order, page, platform, site, update, withdraw};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -56,6 +56,19 @@ enum SlowJob {
     RaiseNow,
     /// Settings changed; look at the clock again.
     Tick,
+}
+
+/// What the window asks of the site itself.
+enum SiteJob {
+    Page { ticket: u32, path: String },
+    Post { ticket: u32, action: String, fields: Vec<(String, String)> },
+    Upload { ticket: u32, to: String, file: String },
+    Order(String),
+    Talk { node: String, name: String },
+    Desk,
+    Cash { ticket: u32, action: String, fields: Vec<(String, String)> },
+    Sections,
+    Listing(String),
 }
 
 /// A message the app writes by itself.
@@ -129,6 +142,7 @@ pub struct Core {
     wake: Sender<()>,
     chat_jobs: Sender<ChatJob>,
     slow_jobs: Sender<SlowJob>,
+    site_jobs: Sender<SiteJob>,
     auto_jobs: Sender<AutoJob>,
     update_jobs: Sender<()>,
     update: Mutex<Update>,
@@ -147,6 +161,7 @@ impl Core {
         let (wake, wake_rx) = channel();
         let (chat_jobs, chat_rx) = channel();
         let (slow_jobs, slow_rx) = channel();
+        let (site_jobs, site_rx) = channel();
         let (auto_jobs, auto_rx) = channel();
         let (update_jobs, update_rx) = channel();
         let ids = |file| config::read(file).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -158,6 +173,7 @@ impl Core {
             wake,
             chat_jobs,
             slow_jobs,
+            site_jobs,
             auto_jobs,
             update_jobs,
             update: Mutex::default(),
@@ -182,6 +198,8 @@ impl Core {
         spawn("chat", Box::new(move || c.chat_loop(&chat_rx)));
         let c = core.clone();
         spawn("slow", Box::new(move || c.slow_loop(&slow_rx)));
+        let c = core.clone();
+        spawn("site", Box::new(move || c.site_loop(&site_rx)));
         let c = core.clone();
         spawn("auto", Box::new(move || c.auto_loop(&auto_rx)));
         if update::enabled() {
@@ -471,11 +489,15 @@ impl Core {
 
     fn on_chats(&self, obj: &Value, open: Option<i64>) {
         let fresh = api::parse_chats(obj["data"]["html"].as_str().unwrap_or_default());
-        let (alerts, chats) = {
+        let (alerts, chats, moved) = {
             let mut st = self.st();
             st.chats_tag = obj["tag"].as_str().unwrap_or_default().to_owned();
+            // A conversation started here now has FunPay's own number.
+            let started =
+                st.open.filter(|&id| id < 0).and_then(|id| st.chats.iter().find(|c| c.id == id)).map(|c| c.node.clone());
+            let moved = started.and_then(|node| fresh.iter().find(|c| c.node == node)).map(|c| c.id);
             let alerts = merge_chats(&mut st, fresh, open);
-            (alerts, st.chats.clone())
+            (alerts, st.chats.clone(), moved)
         };
         self.greet(&chats, &alerts);
         for c in &alerts {
@@ -486,6 +508,9 @@ impl Core {
             let _ = self.slow_jobs.send(SlowJob::Buyers);
         }
         self.send(ToUi::Chats(chats));
+        if moved.is_some() {
+            self.send(ToUi::Show(moved));
+        }
         platform::refresh_tray();
         // Not in the app: say it with a Windows notification and a sound.
         if !alerts.is_empty() && !self.looking() {
@@ -730,7 +755,7 @@ impl Core {
 
     fn on_node(&self, obj: &Value, reset: bool) {
         let Some((node, id, tag, msgs)) = api::parse_chat_node(obj) else { return };
-        {
+        let id = {
             let mut st = self.st();
             let id = st.chats.iter().find(|c| c.node == node || c.id == id).map_or(id, |c| c.id);
             let last = msgs.iter().map(|m| m.id).max().unwrap_or(0);
@@ -742,7 +767,8 @@ impl Core {
             if let Some(c) = st.chats.iter_mut().find(|c| c.id == id) {
                 c.unread = false;
             }
-        }
+            id
+        };
         // In the chat on screen, news arrive here instead of in the list.
         for m in msgs.iter().filter(|m| !reset && m.author == 0) {
             self.note_review(&node, &m.text);
@@ -779,7 +805,7 @@ impl Core {
                 }
                 ChatJob::SendImage { chat, path, tmp } => {
                     let r = read_image(&path)
-                        .and_then(|(bytes, mime)| self.api.upload_image(&bytes, mime))
+                        .and_then(|(bytes, mime)| self.api.upload_image("file/addChatImage", &bytes, mime))
                         .and_then(|id| self.send_message(chat, "", Some(id)));
                     self.sent(chat, tmp, r);
                 }
@@ -796,11 +822,13 @@ impl Core {
     fn open_chat(&self, chat: i64) -> Res {
         let node = self.node_of(chat).ok_or_else(|| Error::Odd("chat".into()))?;
         let v = self.api.runner(&[api::chat_object(&node, "", 0)], None)?;
-        let obj = v["objects"]
-            .as_array()
-            .and_then(|o| o.iter().find(|o| o["type"] == "chat_node" && o["data"].is_object()))
-            .ok_or_else(|| Error::Odd("chat".into()))?;
-        self.on_node(obj, true);
+        let found = v["objects"].as_array().and_then(|o| o.iter().find(|o| o["type"] == "chat_node" && o["data"].is_object()));
+        match found {
+            Some(obj) => self.on_node(obj, true),
+            // Nobody has written in this conversation yet.
+            None if chat < 0 => self.send(ToUi::History { chat, msgs: vec![], reset: true, more: false }),
+            None => return Err(Error::Odd("chat".into())),
+        }
         let chats = self.st().chats.clone();
         self.send(ToUi::Chats(chats));
         platform::refresh_tray();
@@ -838,6 +866,79 @@ impl Core {
         if !text.is_empty() {
             let _ = self.chat_jobs.send(ChatJob::Send { chat, text: text.to_owned(), tmp: 0 });
         }
+    }
+
+    // ---- the rest of the site ----
+
+    fn site_loop(&self, jobs: &Receiver<SiteJob>) {
+        let why = |e: Error| e.to_string();
+        while let Ok(job) = jobs.recv() {
+            self.send(match job {
+                SiteJob::Talk { node, name } => self.talk(&node, &name),
+                SiteJob::Page { ticket, path } => {
+                    ToUi::Page { ticket, answer: self.api.page(&path).map(|(html, at)| page::read(&html, &at)).map_err(why) }
+                }
+                SiteJob::Post { ticket, action, fields } => {
+                    ToUi::Posted { ticket, answer: self.submit(&action, &fields).map_err(why) }
+                }
+                SiteJob::Upload { ticket, to, file } => {
+                    let sent = read_image(&file).and_then(|(bytes, mime)| self.api.upload_image(&to, &bytes, mime));
+                    let answer = sent.map(|file| site::Posted { file, ..Default::default() }).map_err(why);
+                    ToUi::Posted { ticket, answer }
+                }
+                SiteJob::Order(id) => {
+                    let html = self.api.page(&format!("orders/{}/", api::encode(&id)));
+                    let odd = || Error::Odd("order".into());
+                    let answer = html.and_then(|(html, _)| order::read(&html, &id).ok_or_else(odd)).map_err(why);
+                    ToUi::Order { id, answer }
+                }
+                SiteJob::Desk => ToUi::Desk(self.api.page("account/balance").map(|(html, _)| withdraw::desk(&html)).map_err(why)),
+                SiteJob::Cash { ticket, action, fields } => {
+                    ToUi::Cash { ticket, answer: self.api.post(&action, &fields).map(|t| withdraw::answer(&t)).map_err(why) }
+                }
+                SiteJob::Sections => {
+                    let me = self.st().me.as_ref().map_or(0, |m| m.id);
+                    let answer = self.api.page(&format!("users/{me}/")).map(|(html, _)| offers::sections(&html));
+                    ToUi::Sections(answer.map_err(why))
+                }
+                SiteJob::Listing(path) => {
+                    let answer = self.api.page(&format!("{path}/trade")).map(|(html, _)| offers::listing(&html, &path));
+                    ToUi::Listing { path, answer: answer.map_err(why) }
+                }
+            });
+        }
+    }
+
+    /// Adds a conversation to the list if it is missing and shows it.
+    fn talk(&self, node: &str, name: &str) -> ToUi {
+        let known = self.st().chats.iter().find(|c| c.node == node).map(|c| c.id);
+        let id = known.unwrap_or_else(|| {
+            let answer = self.api.runner(&[api::chat_object(node, "", 0)], None).ok();
+            let real = answer.and_then(|v| {
+                let list = v["objects"].as_array()?;
+                list.iter().find(|o| o["type"] == "chat_node").and_then(api::parse_chat_node).map(|n| n.1)
+            });
+            let mut st = self.st();
+            // Nobody has written yet: a number of our own until FunPay gives one.
+            let id = real.filter(|&id| id != 0).unwrap_or_else(|| st.chats.iter().map(|c| c.id).min().unwrap_or(0).min(0) - 1);
+            st.chats.insert(0, Chat { id, node: node.to_owned(), name: name.to_owned(), ..Chat::default() });
+            id
+        });
+        let chats = self.st().chats.clone();
+        self.send(ToUi::Chats(chats));
+        ToUi::Show(Some(id))
+    }
+
+    fn submit(&self, action: &str, fields: &[(String, String)]) -> Result<site::Posted, Error> {
+        let answer = page::answer(&self.api.post(action, fields)?, action);
+        if !answer.again {
+            return Ok(answer);
+        }
+        let (text, at) = self.api.post_page(action, fields)?;
+        Ok(match at == action {
+            true => page::answer(&text, action),
+            false => site::Posted { to: at, ..Default::default() },
+        })
     }
 
     // ---- orders and raising ----
@@ -1234,6 +1335,15 @@ impl Core {
             FromUi::Orders { side, more } => drop(self.slow_jobs.send(SlowJob::Orders { side, more })),
             FromUi::Finances { kind, more } => drop(self.slow_jobs.send(SlowJob::Finances { kind, more })),
             FromUi::Reviews { stars, more } => drop(self.slow_jobs.send(SlowJob::Reviews { stars, more })),
+            FromUi::GetPage { ticket, path } => drop(self.site_jobs.send(SiteJob::Page { ticket, path })),
+            FromUi::Post { ticket, action, fields } => drop(self.site_jobs.send(SiteJob::Post { ticket, action, fields })),
+            FromUi::Upload { ticket, to, file } => drop(self.site_jobs.send(SiteJob::Upload { ticket, to, file })),
+            FromUi::Order(id) => drop(self.site_jobs.send(SiteJob::Order(id))),
+            FromUi::Talk { node, name } => drop(self.site_jobs.send(SiteJob::Talk { node, name })),
+            FromUi::Desk => drop(self.site_jobs.send(SiteJob::Desk)),
+            FromUi::Cash { ticket, action, fields } => drop(self.site_jobs.send(SiteJob::Cash { ticket, action, fields })),
+            FromUi::Sections => drop(self.site_jobs.send(SiteJob::Sections)),
+            FromUi::Listing(path) => drop(self.site_jobs.send(SiteJob::Listing(path))),
             FromUi::RefreshLots => drop(self.slow_jobs.send(SlowJob::Lots { force: true })),
             FromUi::RaiseNow => drop(self.slow_jobs.send(SlowJob::RaiseNow)),
             FromUi::SetCfg(c) => self.set_cfg(*c),
@@ -1327,7 +1437,8 @@ fn merge_chats(st: &mut State, mut fresh: Vec<Chat>, open: Option<i64>) -> Vec<C
     }
     st.primed = true;
     let old = std::mem::take(&mut st.chats);
-    fresh.extend(old.into_iter().filter(|o| !fresh.iter().any(|f| f.id == o.id)).collect::<Vec<_>>());
+    let same = |a: &Chat, b: &Chat| a.id == b.id || (!a.node.is_empty() && a.node == b.node);
+    fresh.extend(old.into_iter().filter(|o| !fresh.iter().any(|f| same(f, o))).collect::<Vec<_>>());
     fresh.truncate(100);
     st.chats = fresh;
     news
