@@ -44,6 +44,10 @@ enum SlowJob {
         kind: MoneyKind,
         more: bool,
     },
+    Reviews {
+        stars: u8,
+        more: bool,
+    },
     /// Read the latest sales once, to know who bought before.
     Buyers,
     Lots {
@@ -97,6 +101,9 @@ struct State {
     lots_at: i64,
     next_page: [Option<String>; 2],
     next_money: Option<String>,
+    next_reviews: Option<String>,
+    /// Orders reviewed since the list of reviews was last loaded.
+    new_reviews: Vec<String>,
     sales_wanted: bool,
     /// Sales seen so far, only what the buyer summary needs.
     sales: HashMap<String, Order>,
@@ -471,7 +478,9 @@ impl Core {
             (alerts, st.chats.clone())
         };
         self.greet(&chats, &alerts);
-        self.note_reviews(&alerts);
+        for c in &alerts {
+            self.note_review(&c.node, &c.last);
+        }
         // FunPay's own messages name an order; see what happened to it.
         if alerts.iter().any(|c| c.last.contains('#')) {
             let _ = self.slow_jobs.send(SlowJob::Buyers);
@@ -587,18 +596,33 @@ impl Core {
     }
 
     /// Learns about reviews from FunPay's notices in the chats.
-    fn note_reviews(&self, news: &[Chat]) {
-        let me = self.st().me.as_ref().map_or(0, |m| m.id);
-        for c in news {
-            if let (Some(left), Some(buyer)) = (api::review_notice(&c.last), peer_of(&c.node, me)) {
-                self.set_reviewer(buyer, left);
+    fn note_review(&self, node: &str, text: &str) {
+        let Some((left, order)) = api::review_notice(text) else { return };
+        let (buyer, new) = {
+            let mut st = self.st();
+            st.new_reviews.retain(|o| *o != order);
+            if left {
+                st.new_reviews.push(order);
             }
+            (peer_of(node, st.me.as_ref().map_or(0, |m| m.id)), st.new_reviews.clone())
+        };
+        self.send(ToUi::NewReviews(new));
+        if let Some(buyer) = buyer {
+            self.set_reviewers(&[buyer], left);
         }
     }
 
-    fn set_reviewer(&self, buyer: i64, left: bool) {
+    fn set_reviewers(&self, buyers: &[i64], left: bool) {
         let mut all = self.reviewers.lock().unwrap();
-        if if left { all.insert(buyer) } else { all.remove(&buyer) } {
+        let before = all.len();
+        for b in buyers {
+            if left {
+                all.insert(*b)
+            } else {
+                all.remove(b)
+            };
+        }
+        if all.len() != before {
             config::write(REVIEWERS, &serde_json::to_vec(&*all).unwrap_or_default());
         }
     }
@@ -612,7 +636,7 @@ impl Core {
         match self.api.any_reviewed(&check.orders) {
             Ok(false) => false,
             Ok(true) => {
-                self.set_reviewer(check.buyer, true);
+                self.set_reviewers(&[check.buyer], true);
                 true
             }
             Err(_) => true,
@@ -719,6 +743,10 @@ impl Core {
                 c.unread = false;
             }
         }
+        // In the chat on screen, news arrive here instead of in the list.
+        for m in msgs.iter().filter(|m| !reset && m.author == 0) {
+            self.note_review(&node, &m.text);
+        }
         if reset || !msgs.is_empty() {
             let more = msgs.len() >= 25;
             self.send(ToUi::History { chat: id, msgs, reset, more });
@@ -820,6 +848,7 @@ impl Core {
             match jobs.recv_timeout(wait) {
                 Ok(SlowJob::Orders { side, more }) => self.load_orders(side, more),
                 Ok(SlowJob::Finances { kind, more }) => self.load_finances(kind, more),
+                Ok(SlowJob::Reviews { stars, more }) => self.load_reviews(stars, more),
                 Ok(SlowJob::Buyers) => {
                     if let Ok((items, _)) = self.api.orders(Side::Sales, None) {
                         self.note_sales(&items, true);
@@ -883,6 +912,31 @@ impl Core {
                 ToUi::Finances { kind, balances: f.balances, items: f.items, append: more, more: more_left, error: None }
             }
             Err(e) => ToUi::Finances { kind, balances: None, items: vec![], append: true, more, error: Some(e.to_string()) },
+        };
+        self.send(msg);
+    }
+
+    fn load_reviews(&self, stars: u8, more: bool) {
+        let (me, page) = {
+            let st = self.st();
+            (st.me.as_ref().map_or(0, |m| m.id), st.next_reviews.clone().filter(|_| more))
+        };
+        if more && page.is_none() {
+            return;
+        }
+        let msg = match self.api.reviews(me, stars, page.as_deref()) {
+            Ok(r) => {
+                let buyers: Vec<i64> = r.items.iter().map(|r| r.who_id).filter(|&id| id != 0).collect();
+                self.set_reviewers(&buyers, true);
+                let more_left = r.next.is_some();
+                let mut st = self.st();
+                st.next_reviews = r.next;
+                if stars == 0 && !more {
+                    st.new_reviews.clear();
+                }
+                ToUi::Reviews { stars, rating: r.rating, items: r.items, append: more, more: more_left, error: None }
+            }
+            Err(e) => ToUi::Reviews { stars, rating: None, items: vec![], append: true, more, error: Some(e.to_string()) },
         };
         self.send(msg);
     }
@@ -1118,6 +1172,7 @@ impl Core {
                 st.histories = HashMap::new();
                 st.next_page = Default::default();
                 st.next_money = None;
+                st.next_reviews = None;
             }
             let hint = !core.cfg().tray_hint_shown && core.online();
             if hint {
@@ -1148,6 +1203,7 @@ impl Core {
         v.extend(st.me.clone().map(ToUi::Me));
         v.push(ToUi::Buyers(buyers(&st.sales)));
         v.push(ToUi::Chats(st.chats.clone()));
+        v.push(ToUi::NewReviews(st.new_reviews.clone()));
         v.push(ToUi::Raise { groups: st.groups.clone(), busy: false, error: None });
         v.push(ToUi::Update(self.update.lock().unwrap().clone()));
         v
@@ -1177,6 +1233,7 @@ impl Core {
             FromUi::SendImage { chat, path, tmp } => drop(self.chat_jobs.send(ChatJob::SendImage { chat, path, tmp })),
             FromUi::Orders { side, more } => drop(self.slow_jobs.send(SlowJob::Orders { side, more })),
             FromUi::Finances { kind, more } => drop(self.slow_jobs.send(SlowJob::Finances { kind, more })),
+            FromUi::Reviews { stars, more } => drop(self.slow_jobs.send(SlowJob::Reviews { stars, more })),
             FromUi::RefreshLots => drop(self.slow_jobs.send(SlowJob::Lots { force: true })),
             FromUi::RaiseNow => drop(self.slow_jobs.send(SlowJob::RaiseNow)),
             FromUi::SetCfg(c) => self.set_cfg(*c),
