@@ -10,7 +10,7 @@ debug builds and with `--features mock`. Extra paths for scripts:
   /mock/stranger?name=New&text=hi   someone writes for the first time
   /mock/order?buyer=42&id=NEW00001  a buyer pays for an order
   /mock/confirm?id=NEW00001         the buyer confirms it
-  /mock/review?id=NEW00001          the buyer leaves a review
+  /mock/review?id=NEW00001&stars=5&text=ok   the buyer leaves a review
   /mock/picture?chat=101&w=1600&h=1000   a buyer sends a picture
   /mock/update?version=9.9.9&file=x.exe   a new release of the app; it asks for
                                     these at FUNPAY_TRAY_UPDATES=http://127.0.0.1:8099/updates
@@ -29,7 +29,7 @@ from html import escape
 
 ME, KEY, CSRF = 7, "testkey1234", "csrf-token-1"
 lock = threading.Lock()
-state = {"mode": "off", "log": [], "msg": 1000, "raised": {}, "posts": [], "orders": [], "orders_tag": 1, "release": None, "reviewed": []}
+state = {"mode": "off", "log": [], "msg": 1000, "raised": {}, "posts": [], "orders": [], "orders_tag": 1, "release": None, "reviewed": [], "reviews": []}
 
 PEOPLE = {
     101: (42, "Marta_K", ["Привіт! Золото ще є в наявності?", "Так, до 50 000. Скільки потрібно?", "20 000, сервер Kazzak",
@@ -72,7 +72,7 @@ def bookmarks():
     out = []
     for cid, c in sorted(chats.items(), key=lambda kv: -kv[1]["log"][-1]["id"]):
         last = c["log"][-1]
-        unread = "unread" if last["author"] == c["uid"] and last["id"] > c["read"] else ""
+        unread = "unread" if last["author"] != ME and last["id"] > c["read"] else ""
         text = "Зображення" if last.get("image") else last["text"]
         out.append(f'<a href="https://funpay.com/chat/?node={cid}" class="contact-item {unread}" data-id="{cid}" data-name="{node(cid)}" data-node-msg="{last["id"]}" data-user-msg="{c["read"]}">'
                    f'<div class="contact-item-photo"><div class="avatar-photo" style="background-image: url(/img/layout/avatar.png);"></div></div>'
@@ -130,6 +130,34 @@ def orders_page():
                     f'<div class="tc-price">{price:.2f} <span class="unit">{cur}</span></div></a>')
     return ('<body data-app-data="{}"><div class="user-link-name">Maksym</div>' + "".join(rows) +
             '<input type="hidden" name="continue" value="NEXT0001"></body>')
+
+
+def reviews_page(want, start):
+    # New ones first, then forty old ones.
+    names = [(42, "Marta_K"), (45, "BladeRunner"), (46, "Іванка"), (43, "nightfox"), (71, "player1")]
+    texts = ["Все супер, швидко і без проблем!", "Быстро и без траблов. 🍉", "ok", "", "Дуже задоволений: продавець відповів за хвилину, пояснив, як активувати ключ, і дочекався, поки все запрацює.<br>Буду брати ще.",
+             "Чекав дві години, але золото прийшло повністю"]
+    old = [{"id": f"REV{i:05d}", "who": names[i % 5], "stars": [5, 5, 5, 4, 5, 3, 5, 1][i % 8], "text": texts[i % 6],
+            "at": f"{28 - i % 28} листопада 2026 о 1{i % 10}:{i:02d}, місяць тому", "reply": "Дякую! Звертайтесь ще." if i % 3 == 0 else ""} for i in range(40)]
+    every = [r for r in state["reviews"][::-1] + old if not want or r["stars"] == int(want)]
+    rows = []
+    for r in every[start:start + 25]:
+        star = f'<div class="rating"><div class="rating{r["stars"]}"></div></div>'
+        uid, name = r["who"]
+        reply = f'<div class="review-item-row"><div class="h5 mb5">Відповідь продавця</div><div class="review-item-answer review-compiled-reply"><div>{r["reply"]}</div></div></div>' if r["reply"] else ""
+        rows.append(f'<div class="review-container"><div class="review-item"><div class="review-item-row"><div class="review-compiled-review"><div class="review-item-user">'
+                    f'<div class="review-item-photo"><a href="https://funpay.com/users/{uid}/"><img src="/img/layout/avatar.png" alt="" /></a></div><div class="review-item-rating pull-right hidden-xs">{star}</div>'
+                    f'<div class="media-user-name"><a href="https://funpay.com/users/{uid}/">{escape(name)}</a></div><div class="review-item-order"><a href="https://funpay.com/orders/{r["id"]}/">Замовлення\n #{r["id"]}</a></div>'
+                    f'<div class="review-item-date">{r["at"]}</div><div class="review-item-detail">Discord, 310 ₴</div></div><div class="review-item-text">\n   {r["text"]} </div></div></div>{reply}</div></div>')
+    more = str(start + 25) if start + 25 < len(every) else ""
+    return ('<div class="dyn-table"><div class="dyn-table-body">' + "".join(rows) + f'</div></div><form method="post" class="dyn-table-form" action="https://funpay.com/users/reviews">'
+            f'<input type="hidden" name="user_id" value="{ME}"><input type="hidden" name="continue" value="{more}"><input type="hidden" name="filter" value="{want}"></form>')
+
+
+def rating():
+    shares = "".join(f'<div class="rating-full-item{n}"><div class="rating-mini"></div><div class="rating-progress"><div style="width: {w}%;"></div></div></div>' for n, w in zip((5, 4, 3, 2, 1), (74, 13, 8, 0, 5)))
+    return ('<div class="rating-value text-nowrap"><span class="big">4.8</span> <span class="inline-block-vat">з 5</span></div><div class="rating-full">' + shares +
+            f'</div><div class="rating-full-count"><a href="#reviews">Всього {1240 + len(state["reviews"])}<br>відгуків</a></div>')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -193,6 +221,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             state["orders_tag"] += 1
         elif what == "review":
             state["reviewed"].append(q["id"])
+            buyer = next((o["buyer"] for o in state["orders"] if o["id"] == q["id"]), int(q.get("buyer", 45)))
+            cid = next(i for i, c in chats.items() if c["uid"] == buyer)
+            state["reviews"].append({"id": q["id"], "who": (buyer, chats[cid]["name"]), "stars": int(q.get("stars", 5)), "text": escape(q.get("text", "ok")),
+                                     "at": time.strftime("сьогодні о %H:%M"), "reply": ""})
+            add(cid, 0, f"Покупець {chats[cid]['name']} залишив відгук до замовлення #{q['id']}.")
         elif what == "picture":
             cid = int(q["chat"])
             add(cid, chats[cid]["uid"], "", f"http://127.0.0.1:{self.server.server_port}/pic/{q.get('w', 1600)}x{q.get('h', 1000)}.png")
@@ -234,7 +267,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 {"game_id": 2, "name": "Steam", "sections": [{"type_id": "lot", "local_id": 1086, "name": "Ключі"}]}]}})
         if path == f"users/{ME}":
             t = "".join(f'<div class="offer"><div class="offer-list-title-container"><div class="offer-list-title"><h3><a href="https://funpay.com/{k}/{i}/">{n}</a></h3></div></div></div>' for k, i, n in [("lots", 210, "Послуги"), ("lots", 211, "Предмети"), ("chips", 2, "Золото"), ("lots", 1086, "Ключі")])
-            return self.reply(f"<body>{t}</body>", kind="text/html")
+            return self.reply(f'<body><div class="user-link-name">Maksym</div>{rating()}{t}{reviews_page("", 0)}</body>', kind="text/html")
+        if path == "users/reviews":
+            form = {k: v[0] for k, v in up.parse_qs(body.decode(), keep_blank_values=True).items()}
+            assert form["user_id"] == str(ME) and self.headers.get("X-Requested-With") == "XMLHttpRequest"
+            state["posts"].append({"reviews with stars": form["filter"], "from": form["continue"]})
+            return self.reply(reviews_page(form["filter"], int(form["continue"] or 0)), kind="text/html")
         if path in ("orders/trade", "orders"):
             if self.command == "POST":
                 return self.reply('<a class="tc-item"><div class="tc-date-time">3 грудня, 9:00</div><div class="tc-order">#OLD00001</div><div class="order-desc"><div>Old order</div></div><div class="tc-price">55 ₴</div></a>', kind="text/html")
