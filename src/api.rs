@@ -115,6 +115,9 @@ impl Client {
     }
 
     fn call(&self, method: &str, path: &str, body: Body<'_>, ajax: bool) -> Result<(String, String)> {
+        // A form sent the way browsers do it, without a script.
+        let as_page = method == "POST" && !ajax && !path.starts_with("api/");
+        let (mut method, mut body) = (method, body);
         let mut url = if path.starts_with("api/") || path.starts_with("runner") {
             format!("{}/{path}", self.base)
         } else {
@@ -165,7 +168,17 @@ impl Client {
                 let next = if to.starts_with('/') { format!("{}{to}", self.base) } else { to };
                 // The key must never follow a redirect to another host.
                 if !next.starts_with(&format!("{}/", self.base)) {
+                    // Such a form may lead to a payment site; the browser goes there.
+                    if as_page && next.starts_with("https://") {
+                        return Ok((String::new(), next));
+                    }
                     return Err(Error::Odd(format!("redirect {status}")));
+                }
+                // Browsers fetch the page a form leads to and don't send the form twice.
+                // Only a change of the language in the address asks for it again.
+                let place = |u: &str| crate::site::local(&u.replacen(&self.base, BASE, 1));
+                if status < 307 && place(&next) != place(&url) {
+                    (method, body) = ("GET", Body::None);
                 }
                 url = next;
                 continue;
@@ -324,7 +337,7 @@ impl Client {
         }
     }
 
-    pub fn upload_image(&self, bytes: &[u8], mime: &str) -> Result<i64> {
+    pub fn upload_image(&self, to: &str, bytes: &[u8], mime: &str) -> Result<i64> {
         let edge = format!("----FunPayTray{:x}", now_unix());
         let ext = mime.rsplit('/').next().unwrap_or("png");
         let mut b = format!(
@@ -336,7 +349,11 @@ impl Client {
             format!("\r\n--{edge}\r\nContent-Disposition: form-data; name=\"file_id\"\r\n\r\n0\r\n--{edge}--\r\n").as_bytes(),
         );
         let ty = format!("multipart/form-data; boundary={edge}");
-        let (text, _) = self.call("POST", "file/addChatImage", Body::Bytes(&b, ty), true)?;
+        let (text, _) = self.call("POST", to, Body::Bytes(&b, ty), true)?;
+        // The profile picture is changed at once, and nothing refers to it by number.
+        if to == "file/avatar" {
+            return Ok(1);
+        }
         let v: Value = serde_json::from_str(&text).map_err(|e| Error::Odd(e.to_string()))?;
         Some(int(&v["fileId"])).filter(|&i| i != 0).ok_or_else(|| Error::Odd("image".into()))
     }
@@ -424,6 +441,47 @@ impl Client {
         let form = format!("user_id={user}&continue={}&filter={filter}", encode(next.unwrap_or_default()));
         let (text, _) = self.call("POST", "users/reviews", Body::Form(form), true)?;
         Ok(Reviews { rating, ..parse_reviews(&unwrapped(text)) })
+    }
+
+    /// Any page of the site: its HTML and where it finally was.
+    pub fn page(&self, path: &str) -> Result<(String, String)> {
+        // These answer the site's own script with JSON.
+        let script = ["users/transaction?", "deal/payout?"].iter().any(|p| path.starts_with(p));
+        let (text, url) = match self.call("GET", path, Body::None, script) {
+            Err(Error::Odd(e)) if e == "404" => {
+                return Err(Error::Refused(crate::i18n::t("FunPay has no such page", "На FunPay немає такої сторінки").into()));
+            }
+            other => other?,
+        };
+        // Pages for guests offer to sign in, so the session is over.
+        if text.contains("menu-item-login") {
+            return Err(Error::Auth);
+        }
+        let at = crate::site::local(&url.replacen(&self.base, BASE, 1)).unwrap_or_else(|| path.to_owned());
+        Ok((unwrapped(text), at))
+    }
+
+    /// Sends a form the way the site's own script does.
+    pub fn post(&self, action: &str, fields: &[(String, String)]) -> Result<String> {
+        Ok(self.call("POST", action, Body::Form(self.encoded(fields)), true)?.0)
+    }
+
+    /// Sends a form the way a browser does without a script. Also returns where
+    /// that led: a path on FunPay or a full address elsewhere.
+    pub fn post_page(&self, action: &str, fields: &[(String, String)]) -> Result<(String, String)> {
+        let (text, url) = self.call("POST", action, Body::Form(self.encoded(fields)), false)?;
+        let url = url.replacen(&self.base, BASE, 1);
+        Ok((text, crate::site::local(&url).unwrap_or(url)))
+    }
+
+    fn encoded(&self, fields: &[(String, String)]) -> String {
+        let csrf = self.session.lock().unwrap().csrf.clone();
+        let mut form = String::new();
+        for (name, value) in fields {
+            let value = if name == "csrf_token" { &csrf } else { value };
+            form.push_str(&format!("{}{}={}", if form.is_empty() { "" } else { "&" }, encode(name), encode(value)));
+        }
+        form
     }
 
     /// Sections where this account has regular offers.
