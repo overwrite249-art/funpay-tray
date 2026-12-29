@@ -29,6 +29,25 @@ fn orders_uk(n: usize) -> &'static str {
     }
 }
 
+/// `1 review`, `3 reviews`; `1 відгук`, `3 відгуки`, `5 відгуків`.
+pub fn reviews(n: usize) -> String {
+    let word = match (is_ukrainian(), n) {
+        (true, n) => reviews_uk(n),
+        (false, 1) => "review",
+        (false, _) => "reviews",
+    };
+    format!("{n} {word}")
+}
+
+fn reviews_uk(n: usize) -> &'static str {
+    match (n % 10, n % 100) {
+        (_, 11..=14) => "відгуків",
+        (1, _) => "відгук",
+        (2..=4, _) => "відгуки",
+        _ => "відгуків",
+    }
+}
+
 /// Picks the English or the Ukrainian text.
 #[inline]
 pub fn t<'a>(en: &'a str, uk: &'a str) -> &'a str {
@@ -44,6 +63,8 @@ mod tests {
         }
         for n in [0, 5, 11, 12, 14, 20, 25, 111, 112] {
             assert_eq!(super::orders_uk(n), "замовлень", "{n}");
+            assert_eq!(super::reviews_uk(n), "відгуків", "{n}");
         }
+        assert_eq!([1, 21, 3, 1234].map(super::reviews_uk), ["відгук", "відгук", "відгуки", "відгуки"]);
     }
 }
