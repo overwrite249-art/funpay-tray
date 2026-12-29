@@ -6,6 +6,7 @@ mod kit;
 mod orders;
 mod pages;
 mod photo;
+mod reviews;
 
 use crate::config::Config;
 use crate::i18n::t;
@@ -15,6 +16,7 @@ use crate::theme::{Pattern, Theme};
 use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use kit::{Icon, Images, bold, c, regular};
 use photo::Photo;
+use reviews::ReviewList;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::rc::Rc;
@@ -61,6 +63,7 @@ enum Page {
     Sales,
     Purchases,
     Finances,
+    Reviews,
     Raise,
     Themes,
     Settings,
@@ -166,6 +169,9 @@ pub struct App {
     orders: [OrderList; 2],
     side: Side,
     money: MoneyList,
+    reviews: ReviewList,
+    /// Orders with a review that has not been shown yet.
+    new_reviews: Vec<String>,
     order_search: String,
     order_state: Option<OrderState>,
     raise: Vec<RaiseGroup>,
@@ -239,6 +245,8 @@ impl App {
             orders: Default::default(),
             side: Side::Sales,
             money: MoneyList::default(),
+            reviews: ReviewList::default(),
+            new_reviews: vec![],
             order_search: String::new(),
             order_state: None,
             raise: vec![],
@@ -275,6 +283,8 @@ impl App {
                     self.open = None;
                     self.orders = Default::default();
                     self.money = MoneyList::default();
+                    self.reviews = ReviewList::default();
+                    self.new_reviews.clear();
                     self.raise.clear();
                     self.raise_asked = false;
                 }
@@ -364,6 +374,12 @@ impl App {
                 l.items.extend(items);
                 l.more = more;
             }
+            ToUi::Reviews { stars, rating, items, append, more, error } => {
+                if self.reviews.arrived(stars, rating, error) {
+                    self.got_reviews(ctx, items, append, more);
+                }
+            }
+            ToUi::NewReviews(orders) => self.new_reviews = orders,
             ToUi::Raise { groups, busy, error } => {
                 self.raise = groups;
                 self.raise_busy = busy;
@@ -525,41 +541,49 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(8.0);
-            let unread = self.unread();
+            let count = |n: usize| if n > 0 { n.to_string() } else { String::new() };
             let balance =
                 self.money.balances.first().map(|b| format!("{}\u{a0}{}", money(b.1), b.0)).or(self.me.balances.first().cloned());
-            for (page, name) in [
-                (Page::Chats, t("Messages", "Повідомлення")),
-                (Page::Sales, t("Sales", "Продажі")),
-                (Page::Purchases, t("Purchases", "Покупки")),
-                (Page::Finances, t("Finances", "Фінанси")),
-                (Page::Raise, t("Raise", "Підняття")),
-                (Page::Themes, t("Themes", "Теми")),
-                (Page::Settings, t("Settings", "Налаштування")),
-            ] {
+            let mut tabs = [
+                (Page::Chats, t("Messages", "Повідомлення"), count(self.unread())),
+                (Page::Sales, t("Sales", "Продажі"), String::new()),
+                (Page::Purchases, t("Purchases", "Покупки"), String::new()),
+                (Page::Finances, t("Finances", "Фінанси"), String::new()),
+                (Page::Reviews, t("Reviews", "Відгуки"), count(self.new_reviews.len())),
+                (Page::Raise, t("Raise", "Підняття"), String::new()),
+                (Page::Themes, t("Themes", "Теми"), String::new()),
+                (Page::Settings, t("Settings", "Налаштування"), String::new()),
+            ];
+            let measure = |s: &str, size| ui.painter().layout_no_wrap(s.to_owned(), bold(size), c(th.text)).size().x;
+            let extra_width = |s: &str| if s.is_empty() { 0.0 } else { measure(s, 12.0) + 5.0 };
+            // What the tabs leave free, next to the bell and the picture on the right.
+            let mut free =
+                bar.width() - 100.0 - tabs.iter().map(|(_, name, e)| measure(name, 14.0) + extra_width(e)).sum::<f32>();
+            // The balance only where it doesn't squeeze the tabs.
+            if let Some(b) = balance.filter(|b| free - extra_width(b) >= 22.0 * tabs.len() as f32) {
+                free -= extra_width(&b);
+                tabs[3].2 = b;
+            }
+            let pad = (free / tabs.len() as f32).clamp(8.0, 22.0);
+            for (page, name, extra) in tabs {
                 let on = self.page == page;
                 let font = if on { bold(14.0) } else { regular(14.0) };
                 let label = ui.painter().layout_no_wrap(name.to_owned(), font, c(th.text));
                 // Room for the bold form, so tabs don't shift when chosen.
                 let wide = ui.painter().layout_no_wrap(name.to_owned(), bold(14.0), c(th.text)).size().x;
-                let extra = match page {
-                    Page::Chats if unread > 0 => Some(unread.to_string()),
-                    Page::Finances if bar.width() > 900.0 => balance.clone(),
-                    _ => None,
-                }
-                .map(|s| ui.painter().layout_no_wrap(s, bold(12.0), c(th.accent)));
+                let extra = (!extra.is_empty()).then(|| ui.painter().layout_no_wrap(extra, bold(12.0), c(th.accent)));
                 let more = extra.as_ref().map_or(0.0, |g| g.size().x + 5.0);
-                let (rect, r) = ui.allocate_exact_size(vec2(wide + more + 22.0, bar.height()), Sense::click());
+                let (rect, r) = ui.allocate_exact_size(vec2(wide + more + pad, bar.height()), Sense::click());
                 let hot = r.hovered() || r.has_focus();
                 let ink = c(if on || hot { th.text } else { th.muted });
                 let y = rect.center().y - label.size().y / 2.0;
-                let x = rect.left() + 11.0;
+                let x = rect.left() + pad / 2.0;
                 ui.painter().galley_with_override_text_color(pos2(x, y), label, ink);
                 if let Some(g) = extra {
                     ui.painter().galley(pos2(x + wide + 5.0, y + 1.5), g, c(th.accent));
                 }
                 if on {
-                    ui.painter().hline(x..=rect.right() - 11.0, bar.bottom() - 1.5, Stroke::new(3.0, c(th.accent)));
+                    ui.painter().hline(x..=rect.right() - pad / 2.0, bar.bottom() - 1.5, Stroke::new(3.0, c(th.accent)));
                 }
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));
                 if r.clicked() {
@@ -771,9 +795,10 @@ impl App {
             (Key::Num2, Page::Sales),
             (Key::Num3, Page::Purchases),
             (Key::Num4, Page::Finances),
-            (Key::Num5, Page::Raise),
-            (Key::Num6, Page::Themes),
-            (Key::Num7, Page::Settings),
+            (Key::Num5, Page::Reviews),
+            (Key::Num6, Page::Raise),
+            (Key::Num7, Page::Themes),
+            (Key::Num8, Page::Settings),
         ] {
             if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
                 self.page = page;
@@ -865,6 +890,7 @@ impl eframe::App for App {
                 egui::CentralPanel::default().frame(frame).show(ui, |ui| self.orders_page(ui));
             }
             Page::Finances => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.finances_page(ui))),
+            Page::Reviews => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.reviews_page(ui))),
             Page::Raise => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.raise_page(ui))),
             Page::Themes => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.themes_page(ui))),
             Page::Settings => drop(egui::CentralPanel::default().frame(frame).show(ui, |ui| self.settings_page(ui))),
