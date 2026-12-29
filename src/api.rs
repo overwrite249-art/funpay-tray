@@ -564,3 +564,49 @@ fn header(h: &ureq::http::HeaderMap, name: &str) -> String {
 pub fn chat_object(node: &str, tag: &str, last: i64) -> Value {
     json!({"type": "chat_node", "id": node, "tag": tag, "data": {"node": node, "last_message": last, "content": ""}})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Answers one request after the other with these redirects or texts.
+    fn server(answers: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let run = move || {
+            let mut asked = vec![];
+            for a in answers {
+                let (mut s, _) = socket.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = s.read(&mut buf).unwrap();
+                asked.push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned());
+                let head = if a.starts_with('/') || a.starts_with("https:") {
+                    format!("302 Found\r\nLocation: {a}")
+                } else {
+                    "200 OK".into()
+                };
+                write!(s, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{a}", a.len()).unwrap();
+            }
+            asked
+        };
+        (base, std::thread::spawn(run))
+    }
+
+    #[test]
+    fn a_form_sent_as_a_page() {
+        let mut c = Client::new();
+        let fields = [("offer_id".to_owned(), "5".to_owned())];
+        let (base, asked) = server(vec!["/uk/orders/new", "/uk/orders/ABCD1234/", "done"]);
+        c.base = base;
+        assert_eq!(c.post_page("orders/new", &fields).unwrap(), ("done".to_owned(), "orders/ABCD1234/".to_owned()));
+        // The language is worth a second try, a new page is only opened.
+        let lines = asked.join().unwrap();
+        assert_eq!(lines, ["POST /orders/new HTTP/1.1", "POST /uk/orders/new HTTP/1.1", "GET /uk/orders/ABCD1234/ HTTP/1.1"]);
+
+        let (base, asked) = server(vec!["https://pay.example/x"]);
+        c.base = base;
+        assert_eq!(c.post_page("orders/new", &fields).unwrap(), (String::new(), "https://pay.example/x".to_owned()));
+        assert_eq!(asked.join().unwrap().len(), 1);
+    }
+}
