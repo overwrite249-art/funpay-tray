@@ -448,7 +448,7 @@ impl App {
                 } else if th.talk == Talk::Site {
                     self.site_message(ui, &th, m, prev, chat, rank)
                 } else if m.author == 0 {
-                    notice(ui, &th, m);
+                    self.notice(ui, &th, m);
                     false
                 } else {
                     self.bubble(ui, &th, m, prev)
@@ -620,7 +620,7 @@ impl App {
                 let s = x.resolution_vec2();
                 s * (300.0f32.min(width) / s.x).min(300.0 / s.y).min(1.0)
             });
-            return Body { size, text: None, links: vec![], picture: Some((tex, key)) };
+            return Body { size, text: None, links: vec![], review: None, picture: Some((tex, key)) };
         }
         let found = links(&m.text);
         let mut job = LayoutJob::default();
@@ -635,8 +635,14 @@ impl App {
             at = r.end;
         }
         job.append(&m.text[at..], 0.0, plain);
+        // FunPay only says that there is a review, so lead to it.
+        let review = crate::api::review_notice(&m.text).filter(|(left, _)| m.author == 0 && *left).map(|(_, order)| order);
+        if review.is_some() {
+            job.append("\n", 0.0, link.clone());
+            job.append(t("Show the review", "Показати відгук"), 0.0, link);
+        }
         let g = ui.painter().layout_job(job);
-        Body { size: g.size(), text: Some(g), links: found, picture: None }
+        Body { size: g.size(), text: Some(g), links: found, review, picture: None }
     }
 
     fn paint_body(&mut self, ui: &mut Ui, th: &Theme, m: &Msg, body: Body, at: egui::Pos2, under: Rgb) {
@@ -667,13 +673,19 @@ impl App {
         let label = egui::Label::new(g.clone()).selectable(true).sense(Sense::click());
         // A child, because `put` would move the cursor back up into this row.
         let lr = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, g.size()))).add(label);
-        if !body.links.is_empty() {
-            let hit = lr.hover_pos().and_then(|p| {
-                let ch: usize = g.cursor_from_pos(p - at).index.into();
+        if !body.links.is_empty() || body.review.is_some() {
+            let pointed = lr.hover_pos().map(|p| usize::from(g.cursor_from_pos(p - at).index));
+            let hit = pointed.and_then(|ch| {
                 let byte = m.text.char_indices().nth(ch).map_or(m.text.len(), |(i, _)| i);
                 body.links.iter().find(|r| r.contains(&byte)).cloned()
             });
-            if let Some(range) = hit {
+            let (from, to) = (m.text.chars().count(), g.text().chars().count());
+            if let Some(order) = body.review.filter(|_| pointed.is_some_and(|ch| ch > from && ch < to)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if lr.clicked() {
+                    self.show_review(order);
+                }
+            } else if let Some(range) = hit {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if lr.clicked() {
                     self.link = Some(m.text[range].to_owned());
@@ -686,6 +698,19 @@ impl App {
                 ui.close();
             }
         });
+    }
+
+    /// FunPay's own messages between bubbles.
+    fn notice(&mut self, ui: &mut Ui, th: &Theme, m: &Msg) {
+        ui.add_space(8.0);
+        let paid = crate::api::is_paid_order(&m.text);
+        let width = (ui.available_width() - 60.0).min(520.0);
+        let body = self.body(ui, th, m, if paid { th.text } else { th.muted }, th.wall_top, width);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), body.size.y), Sense::hover());
+        let at = pos2(row.left() + 24.0, row.top());
+        let bar = Rect::from_min_size(at - vec2(10.0, 0.0), vec2(2.0, row.height()));
+        ui.painter().rect_filled(bar, CornerRadius::ZERO, c(if paid { th.accent } else { th.line }));
+        self.paint_body(ui, th, m, body, at, th.wall_top);
     }
 
     /// The same message as a bubble, for themes that prefer it.
@@ -847,6 +872,8 @@ struct Body {
     size: Vec2,
     text: Option<std::sync::Arc<egui::Galley>>,
     links: Vec<std::ops::Range<usize>>,
+    /// The order of the review this notice is about; a link to it is the last line.
+    review: Option<String>,
     picture: Option<(Option<egui::TextureHandle>, String)>,
 }
 
@@ -858,21 +885,6 @@ fn day_mark(ui: &mut Ui, th: &Theme, text: &str) {
     let w = g.size().x;
     ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, c(th.muted));
     ui.painter().hline(x + w + 10.0..=row.right() - 16.0, row.center().y, Stroke::new(1.0, c(th.line)));
-}
-
-/// FunPay's own messages between bubbles.
-fn notice(ui: &mut Ui, th: &Theme, m: &Msg) {
-    ui.add_space(8.0);
-    let paid = crate::api::is_paid_order(&m.text);
-    let ink = c(if paid { th.text } else { th.muted });
-    let w = (ui.available_width() - 60.0).min(520.0);
-    let g = ui.painter().layout(m.text.clone(), regular(13.0), ink, w);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
-    let at = pos2(row.left() + 24.0, row.top());
-    let bar = Rect::from_min_size(at - vec2(10.0, 0.0), vec2(2.0, row.height()));
-    ui.painter().rect_filled(bar, CornerRadius::ZERO, c(if paid { th.accent } else { th.line }));
-    let area = Rect::from_min_size(at, g.size());
-    ui.new_child(egui::UiBuilder::new().max_rect(area)).add(egui::Label::new(g).selectable(true));
 }
 
 #[cfg(test)]
