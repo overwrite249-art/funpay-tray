@@ -50,6 +50,10 @@ pub fn open_url(url: &str) {
     eprintln!("[open] {url}");
 }
 
+pub fn open_page(file: &std::path::Path) {
+    eprintln!("[open page] {}", file.display());
+}
+
 /// Test scripts choose the file ahead of time.
 pub fn pick_file(what: Pick, _owner: isize) -> Option<String> {
     std::env::var(format!("FUNPAY_TRAY_PICK_{what:?}").to_uppercase()).ok()

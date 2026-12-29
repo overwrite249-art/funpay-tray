@@ -346,6 +346,13 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// Opens a page this app has written itself, in the browser.
+pub fn open_page(file: &std::path::Path) {
+    unsafe {
+        ShellExecuteW(None, w!("open"), &HSTRING::from(file.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
 /// Blocks until the dialog closes; call it off the UI thread.
 pub fn pick_file(what: Pick, owner: isize) -> Option<String> {
     let filter = match what {

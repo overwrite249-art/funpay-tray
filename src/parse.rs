@@ -35,7 +35,7 @@ pub fn parse_home(text: &str) -> Option<(Me, String, String)> {
     Some((me, data["csrf-token"].as_str()?.to_owned(), locale)).filter(|(m, ..)| m.id != 0)
 }
 
-fn css_url(style: &str) -> Option<String> {
+pub fn css_url(style: &str) -> Option<String> {
     let s = &style[style.find("url(")? + 4..];
     let u = s[..s.find(')')?].trim_matches(['"', '\'', ' ']);
     Some(absolute(u.to_owned()))
@@ -291,18 +291,18 @@ pub fn parse_reviews(html: &str) -> Reviews {
 }
 
 /// `rating5` inside `rating` means five stars.
-fn stars(rating: El<'_, '_>) -> Option<u8> {
+pub fn stars(rating: El<'_, '_>) -> Option<u8> {
     let class = |e: El<'_, '_>| e.attr_raw("class")?.trim().strip_prefix("rating")?.parse().ok();
     rating.find_all("", "").find_map(class).filter(|n| (1..=5).contains(n))
 }
 
 /// Text as people see it: no indentation from the page's source.
-fn lines(s: &str) -> String {
+pub fn lines(s: &str) -> String {
     let lines: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     clean_text(&lines.join("\n"))
 }
 
-fn absolute(url: String) -> String {
+pub fn absolute(url: String) -> String {
     if url.starts_with('/') { format!("{BASE}{url}") } else { url }
 }
 
@@ -316,6 +316,11 @@ fn first_number(s: &str) -> Option<usize> {
 /// The order number after the first `#`.
 fn order_in(text: &str) -> String {
     text.split_once('#').map(|(_, r)| r.chars().take_while(char::is_ascii_alphanumeric).collect()).unwrap_or_default()
+}
+
+/// The number of the order a line is about; other numbers have digits only.
+pub fn order_of(text: &str) -> Option<String> {
+    Some(order_in(text)).filter(|o| o.len() == 8 && o.bytes().any(|b| b.is_ascii_uppercase()))
 }
 
 fn next_page(doc: &Doc<'_>) -> Option<String> {
