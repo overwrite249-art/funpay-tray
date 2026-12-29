@@ -27,6 +27,8 @@ import urllib.parse as up
 import zlib
 from html import escape
 
+from mock import offers, order, site
+
 ME, KEY, CSRF = 7, "testkey1234", "csrf-token-1"
 lock = threading.Lock()
 state = {"mode": "off", "log": [], "msg": 1000, "raised": {}, "posts": [], "orders": [], "orders_tag": 1, "release": None, "reviewed": [], "reviews": []}
@@ -266,8 +268,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 {"game_id": 1, "name": "World of Warcraft", "sections": [{"type_id": "lot", "local_id": 210, "name": "Послуги"}, {"type_id": "lot", "local_id": 211, "name": "Предмети"}, {"type_id": "chip", "local_id": 2, "name": "Золото"}]},
                 {"game_id": 2, "name": "Steam", "sections": [{"type_id": "lot", "local_id": 1086, "name": "Ключі"}]}]}})
         if path == f"users/{ME}":
-            t = "".join(f'<div class="offer"><div class="offer-list-title-container"><div class="offer-list-title"><h3><a href="https://funpay.com/{k}/{i}/">{n}</a></h3></div></div></div>' for k, i, n in [("lots", 210, "Послуги"), ("lots", 211, "Предмети"), ("chips", 2, "Золото"), ("lots", 1086, "Ключі")])
-            return self.reply(f'<body><div class="user-link-name">Maksym</div>{rating()}{t}{reviews_page("", 0)}</body>', kind="text/html")
+            return self.reply(f'<body><div class="user-link-name">Maksym</div>{rating()}{offers.profile()}{reviews_page("", 0)}</body>', kind="text/html")
         if path == "users/reviews":
             form = {k: v[0] for k, v in up.parse_qs(body.decode(), keep_blank_values=True).items()}
             assert form["user_id"] == str(ME) and self.headers.get("X-Requested-With") == "XMLHttpRequest"
@@ -279,6 +280,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(orders_page(), kind="text/html")
         if path in ("account/balance", "users/transactions"):
             return self.finances(q, up.parse_qs(body.decode()))
+        if path in ("withdraw/calc", "withdraw/withdraw"):
+            form = {k: v[0] for k, v in up.parse_qs(body.decode(), keep_blank_values=True).items()}
+            assert form["csrf_token"] == CSRF
+            state["posts"].append({path: form})
+            whole = float(form.get("amount_int") or float(form["amount_ext"]) / 0.45)
+            if path == "withdraw/calc":
+                return self.reply({"amount_int": f"{whole:.2f}", "amount_ext": f"{whole * 0.45:.2f}"})
+            if whole > 1000:
+                return self.reply({"error": True, "msg": "Недостатньо коштів на балансі."})
+            if form["preview"]:
+                return self.reply({"error": False, "wallet": form["wallet"], "amount_int": f"{whole:.2f} ₽", "amount_ext": f"{whole * 0.45:.2f} ₴", "twofactor_enabled": True})
+            if form["twofactor_code"] != "123456":
+                return self.reply({"twofactor_error": True, "twofactor_msg": "Невірний код."})
+            return self.reply({"url": "https://funpay.com/uk/account/balance"})
         if path == "lots/raise":
             form = up.parse_qs(body.decode())
             game = form["game_id"][0]
@@ -296,7 +311,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply({"chat": {"node": {"id": cid, "name": node(cid)}, "messages": [{"id": m["id"], "author": m["author"], "html": msg_html(m, True)} for m in old]}})
         if path == "runner":
             return self.runner(up.parse_qs(body.decode(), keep_blank_values=True), cookies)
-        self.reply("?", 404, "text/plain")
+        if not any(part.route(self, path, q, body, state) for part in (order, offers, site)):
+            self.reply("?", 404, "text/plain")
 
     def finances(self, q, form):
         kinds = {"order": 0, "withdraw": 1, "payment": 2}
@@ -312,7 +328,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             amount = f"&minus; {900 + i}.00" if kind == 1 else f"+ {120 + i * 37}.50"
             rows.append(f'<div class="tc-item transaction-status-{state}" data-transaction="{7000 - i}"><div class="tc-date"><span class="tc-date-time">{25 - i} грудня, 14:{i:02d} </span></div>'
                         f'<div class="tc-desc"><span class="tc-title">{title}</span>{note}</div><div class="tc-status transaction-status">{word}</div><div class="tc-price">{amount} <span class="unit">₽</span></div></div>')
-        head = '<div class="user-link-name">Maksym</div><span class="balances-value">1 250.50 ₽</span><span class="balances-value">1 000 ₽</span><span class="balances-value">34 $</span>'
+        box = {"currencies": {"rub": {"name": "Рублі", "unit": "₽", "channels": [{"extCurrency": "card_uah", "name": "Картка (UAH)", "feeInfo": "Комісія 3 %, мінімум 200 ₽", "selected": True}, {"extCurrency": "usdt", "name": "USDT TRC20", "feeInfo": "Комісія 5 %"}]},
+                              "usd": {"name": "Долари", "unit": "$", "channels": [{"extCurrency": "usdt", "name": "USDT TRC20", "feeInfo": ""}]}},
+               "extCurrencies": {"card_uah": {"name": "Гривні", "unit": "₴", "walletName": "Номер картки", "wallets": ["4444 •••• 1232"]}, "usdt": {"name": "USDT", "unit": "USDT", "walletName": "Адреса гаманця", "wallets": []}}}
+        withdraw = (f'<div class="modal hidden"><div class="withdraw-box" data-data="{escape(json.dumps(box))}"><form action="https://funpay.com/uk/withdraw/withdraw"><input type="hidden" name="csrf_token" value="old">'
+                    '<input type="hidden" name="preview" value="1"></form></div></div>')
+        head = withdraw + '<div class="user-link-name">Maksym</div><span class="balances-value">1 250.50 ₽</span><span class="balances-value">1 000 ₽</span><span class="balances-value">34 $</span>'
         more = "" if self.command == "POST" else '<input type="hidden" name="continue" value="26924320">'
         self.reply(f"<body>{head}{''.join(rows[:6] if self.command == 'POST' else rows)}{more}</body>", kind="text/html")
 
@@ -323,7 +344,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         out, response = [], False
         if req:
             d = req["data"]
-            cid = next(c for c in chats if node(c) == d["node"])
+            cid = next((c for c in chats if node(c) == d["node"]), None)
+            if cid is None:
+                # The first message to somebody new starts a conversation.
+                uid = int(d["node"].rsplit("-", 1)[1])
+                cid = 900 + uid
+                chats[cid] = {"uid": uid, "name": "NewSeller", "log": [], "read": 0}
             if d["content"] == "fail":
                 response = {"error": "Не можна надсилати повідомлення занадто часто."}
             else:
@@ -339,6 +365,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 out.append({"type": o["type"], "id": ME, "tag": f"o{state['orders_tag']}", "data": {"buyer": 0, "seller": 2}})
             elif o["type"] == "c-p-u" and o["tag"] != "v1":
                 out.append({"type": o["type"], "id": o["id"], "tag": "v1", "data": {"html": {"desktop": '<a href="https://funpay.com/lots/offer?id=555">Золото, Kazzak (EU)</a>'}}})
+            elif o["type"] == "chat_node" and not any(node(c) == o["id"] for c in chats):
+                out.append({"type": "chat_node", "id": o["id"], "tag": "", "data": False})
             elif o["type"] == "chat_node":
                 cid = next(c for c in chats if node(c) == o["id"])
                 log = chats[cid]["log"]
