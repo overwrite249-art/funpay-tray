@@ -7,19 +7,29 @@ const ROW: f32 = 60.0;
 /// Width of the time column in the log.
 const TIME: f32 = 52.0;
 
-/// Byte ranges of web addresses in a message.
+/// `#ABCD1234` at the start of the text; plain numbers are something else.
+fn is_order(text: &str) -> bool {
+    let len = text[1..].bytes().take_while(u8::is_ascii_alphanumeric).count();
+    let id = text.get(1..9).unwrap_or_default();
+    len == 8 && !id.bytes().any(|b| b.is_ascii_lowercase()) && id.bytes().any(|b| b.is_ascii_uppercase())
+}
+
+/// Byte ranges of web addresses and order numbers in a message.
 fn links(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut from = 0;
-    while let Some(i) = text[from..].find("http").map(|i| i + from) {
+    while let Some(i) = text[from..].find(['h', '#']).map(|i| i + from) {
         let rest = &text[i..];
-        if rest.starts_with("http://") || rest.starts_with("https://") {
+        if rest.starts_with('#') && is_order(rest) {
+            out.push(i..i + 9);
+            from = i + 9;
+        } else if rest.starts_with("http://") || rest.starts_with("https://") {
             let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
             let len = rest[..len].trim_end_matches(['.', ',', ')', '!', '?', ';', ':', '"', '»']).len();
             out.push(i..i + len);
             from = i + len.max(4);
         } else {
-            from = i + 4;
+            from = i + 1;
         }
     }
     out
@@ -222,8 +232,11 @@ impl App {
                 self.toggle_chat_mute(ch.id);
                 ui.close();
             }
-            if ui.button(t("Open on funpay.com", "Відкрити на funpay.com")).clicked() {
-                platform::open_url(&format!("https://funpay.com/chat/?node={}", ch.id));
+            let peer = peer_of(&ch.node, self.me.id);
+            if let Some(peer) = peer
+                && ui.button(t("Profile and offers", "Профіль і пропозиції")).clicked()
+            {
+                self.go(&format!("users/{peer}/"));
                 ui.close();
             }
         });
@@ -350,16 +363,18 @@ impl App {
                 if r.hovered() {
                     ui.painter().hline(area.x_range(), area.bottom() - 1.0, Stroke::new(1.0, c(th.muted)));
                 }
-                if r.clicked() && kit::trusted_host(&thread.viewing.1) {
-                    platform::open_url(&thread.viewing.1);
+                if r.clicked() {
+                    self.go(&thread.viewing.1);
                 }
             }
             if kit::icon_button(ui, &th, Icon::Note, t("Note about this person", "Нотатка про цю людину")).clicked()
             {
                 self.edit_note(chat.id);
             }
-            if kit::icon_button(ui, &th, Icon::Globe, t("Open on funpay.com", "Відкрити на funpay.com")).clicked() {
-                platform::open_url(&format!("https://funpay.com/chat/?node={}", chat.id));
+            if let Some(peer) = peer_of(&chat.node, self.me.id)
+                && kit::icon_button(ui, &th, Icon::Globe, t("Profile and offers", "Профіль і пропозиції")).clicked()
+            {
+                self.go(&format!("users/{peer}/"));
             }
             let muted = self.cfg.muted.contains(&chat.id);
             let (ic, tip) = if muted {
@@ -688,7 +703,11 @@ impl App {
             } else if let Some(range) = hit {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if lr.clicked() {
-                    self.link = Some(m.text[range].to_owned());
+                    let to = &m.text[range];
+                    match to.strip_prefix('#').map(str::to_owned).or_else(|| order::order_at(to)) {
+                        Some(id) => self.open_order(&id),
+                        None => self.link = Some(to.to_owned()),
+                    }
                 }
             }
         }
@@ -897,6 +916,10 @@ mod tests {
         assert_eq!(f("см. https://a.io/x?y=1, и http://b.c."), ["https://a.io/x?y=1", "http://b.c"]);
         assert!(f("http httpd ї").is_empty());
         assert_eq!(f("(https://a.io)"), ["https://a.io"]);
+        assert_eq!(
+            f("заказ #QX7R2M4P. #12345678 #abcd1234 #ABCD12345 https://a.io/#QX7R2M4P"),
+            ["#QX7R2M4P", "https://a.io/#QX7R2M4P"]
+        );
     }
 
     #[test]

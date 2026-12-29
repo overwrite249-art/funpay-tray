@@ -1,11 +1,19 @@
 use super::kit::{self, Icon, bold, c, regular};
 use super::*;
 
-fn state_name(s: OrderState) -> &'static str {
+pub(super) fn state_name(s: OrderState) -> &'static str {
     match s {
         OrderState::Closed => t("Closed", "Закрито"),
         OrderState::Paid => t("In progress", "Виконується"),
         OrderState::Refunded => t("Refunded", "Повернення"),
+    }
+}
+
+pub(super) fn state_color(th: &Theme, s: OrderState) -> Color32 {
+    match s {
+        OrderState::Closed => kit::good(th),
+        OrderState::Paid => c(th.accent),
+        OrderState::Refunded => kit::bad(th),
     }
 }
 
@@ -248,17 +256,13 @@ impl App {
                 let rank = if self.side == Side::Sales { self.rank(Some(o.who_id)) } else { None };
                 let g = kit::one_line(p, &o.who, bold(14.0), c(rank.unwrap_or(th.text)), state - who - 14.0);
                 put(who, rect.center().y - g.size().y / 2.0, g);
-                let color = match o.state {
-                    OrderState::Closed => kit::good(&th),
-                    OrderState::Paid => c(th.accent),
-                    OrderState::Refunded => kit::bad(&th),
-                };
-                let g = kit::one_line(p, state_name(o.state), regular(13.0), color, 104.0);
+                let g = kit::one_line(p, state_name(o.state), regular(13.0), state_color(&th, o.state), 104.0);
                 put(state, rect.center().y - g.size().y / 2.0, g);
                 let g = p.layout_no_wrap(format!("{}\u{a0}{}", money(o.price), o.currency), bold(14.0), ink);
                 put(price - g.size().x, rect.center().y - g.size().y / 2.0, g);
-                if r.on_hover_text(t("Open on funpay.com", "Відкрити на funpay.com")).clicked() {
-                    platform::open_url(&format!("https://funpay.com/orders/{}/", crate::api::encode(&o.id)));
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let id = o.id.clone();
+                    self.open_order(&id);
                 }
             }
         });
