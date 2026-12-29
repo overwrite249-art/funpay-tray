@@ -41,9 +41,17 @@ impl ReviewList {
         }
         self.error.is_none()
     }
+
+    /// The order's own page shows the review and the answer as they are now.
+    pub(super) fn learned(&mut self, order: &str, now: &crate::order::Feedback) {
+        for r in self.items.iter_mut().filter(|r| r.order == order && now.stars > 0) {
+            (r.stars, r.text, r.reply) = (now.stars, now.text.clone(), now.reply.clone());
+            self.heights.clear();
+        }
+    }
 }
 
-fn row_of_stars(th: &Theme, stars: u8, size: f32) -> egui::text::LayoutJob {
+pub(super) fn row_of_stars(th: &Theme, stars: u8, size: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let part = |color| egui::TextFormat { font_id: regular(size), color, ..Default::default() };
     let n = usize::from(stars.min(5));
@@ -310,9 +318,8 @@ impl App {
                     let link = egui::RichText::new(format!("#{}", r.order)).font(regular(13.0)).color(accent);
                     let label = ui.add(egui::Label::new(link).selectable(false).sense(Sense::click()));
                     let label = label.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if label.on_hover_text(t("Open the order on funpay.com", "Відкрити замовлення на funpay.com")).clicked()
-                    {
-                        platform::open_url(&format!("https://funpay.com/orders/{}/", crate::api::encode(&r.order)));
+                    if label.on_hover_text(t("Open the order", "Відкрити замовлення")).clicked() {
+                        self.open_order(&r.order);
                     }
                 }
             });
