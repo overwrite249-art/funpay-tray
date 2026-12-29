@@ -1,5 +1,6 @@
 //! Data shared by the tray service and the window, and the messages between them.
 use crate::config::Config;
+use crate::{offers, order, site, withdraw};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -248,6 +249,30 @@ pub enum ToUi {
     },
     /// Orders that got a review since the list of reviews was last loaded.
     NewReviews(Vec<String>),
+    /// Answers to `GetPage`, `Post` and `Upload`, by their ticket.
+    Page {
+        ticket: u32,
+        answer: Result<site::Page, String>,
+    },
+    Posted {
+        ticket: u32,
+        answer: Result<site::Posted, String>,
+    },
+    Order {
+        id: String,
+        answer: Result<order::OrderPage, String>,
+    },
+    /// What can be withdrawn and how; `None` if nothing.
+    Desk(Result<Option<withdraw::Desk>, String>),
+    Cash {
+        ticket: u32,
+        answer: Result<withdraw::Answer, String>,
+    },
+    Sections(Result<Vec<offers::Section>, String>),
+    Listing {
+        path: String,
+        answer: Result<offers::Listing, String>,
+    },
     Raise {
         groups: Vec<RaiseGroup>,
         busy: bool,
@@ -266,12 +291,65 @@ pub enum FromUi {
     Ready,
     Focus(bool),
     Open(Option<i64>),
-    Older { chat: i64, before: i64 },
-    Send { chat: i64, text: String, tmp: i64 },
-    SendImage { chat: i64, path: String, tmp: i64 },
-    Orders { side: Side, more: bool },
-    Finances { kind: MoneyKind, more: bool },
-    Reviews { stars: u8, more: bool },
+    Older {
+        chat: i64,
+        before: i64,
+    },
+    Send {
+        chat: i64,
+        text: String,
+        tmp: i64,
+    },
+    SendImage {
+        chat: i64,
+        path: String,
+        tmp: i64,
+    },
+    Orders {
+        side: Side,
+        more: bool,
+    },
+    Finances {
+        kind: MoneyKind,
+        more: bool,
+    },
+    Reviews {
+        stars: u8,
+        more: bool,
+    },
+    GetPage {
+        ticket: u32,
+        path: String,
+    },
+    /// Sends a form. A field named `csrf_token` gets the session's own token.
+    Post {
+        ticket: u32,
+        action: String,
+        fields: Vec<(String, String)>,
+    },
+    /// Uploads a picture from this PC to `to`, such as `file/addOfferImage`.
+    Upload {
+        ticket: u32,
+        to: String,
+        file: String,
+    },
+    Order(String),
+    /// Opens a conversation by its textual id, even one that is not in the
+    /// list yet: a seller found in the catalog, or a public chat.
+    Talk {
+        node: String,
+        name: String,
+    },
+    Desk,
+    /// A step of a withdrawal: the calculation, the preview or the real thing.
+    Cash {
+        ticket: u32,
+        action: String,
+        fields: Vec<(String, String)>,
+    },
+    Sections,
+    /// The offers of a section, `lots/210`.
+    Listing(String),
     RefreshLots,
     RaiseNow,
     SetCfg(Box<Config>),

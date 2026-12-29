@@ -27,6 +27,12 @@ pub struct El<'d, 'a> {
     idx: usize,
 }
 
+pub enum Part<'d, 'a> {
+    El(El<'d, 'a>),
+    /// Still with entities.
+    Text(&'a str),
+}
+
 const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 
 /// Byte offset of the `>` closing a tag, skipping over quoted attribute values.
@@ -131,6 +137,29 @@ impl<'a> Doc<'a> {
         (from..to).filter(|&i| matches!(self.nodes[i].kind, Kind::Elem { .. })).map(move |idx| El { doc: self, idx })
     }
 
+    fn parts(&self, from: usize, to: usize) -> impl Iterator<Item = Part<'_, 'a>> {
+        let mut at = from;
+        std::iter::from_fn(move || {
+            let idx = at;
+            let n = self.nodes[..to].get(idx)?;
+            at = n.end as usize;
+            Some(match n.kind {
+                Kind::Text(t) => Part::Text(t),
+                Kind::Elem { .. } => Part::El(El { doc: self, idx }),
+            })
+        })
+    }
+
+    /// The outermost elements and texts.
+    pub fn children(&self) -> impl Iterator<Item = Part<'_, 'a>> {
+        self.parts(0, self.nodes.len())
+    }
+
+    /// Everything that comes after `e` in the source.
+    pub fn after(&self, e: &El<'_, 'a>) -> impl Iterator<Item = El<'_, 'a>> {
+        self.range(self.nodes[e.idx].end as usize, self.nodes.len())
+    }
+
     pub fn elements(&self) -> impl Iterator<Item = El<'_, 'a>> {
         self.range(0, self.nodes.len())
     }
@@ -167,8 +196,16 @@ impl<'d, 'a> El<'d, 'a> {
     }
 
     pub fn attr_raw(&self, name: &str) -> Option<&'a str> {
+        self.attrs().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, val)| val)
+    }
+
+    /// Names and raw values in the order they are written.
+    pub fn attrs(&self) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a> {
         let mut s = self.parts().1.trim_start();
-        while !s.is_empty() && s != "/" {
+        std::iter::from_fn(move || {
+            if s.is_empty() || s == "/" {
+                return None;
+            }
             let n = s.find(|c: char| c == '=' || c.is_ascii_whitespace()).unwrap_or(s.len());
             let key = &s[..n];
             let after = s[n..].trim_start();
@@ -187,15 +224,18 @@ impl<'d, 'a> El<'d, 'a> {
             } else {
                 ("", after)
             };
-            if key.eq_ignore_ascii_case(name) {
-                return Some(val);
-            }
-            if key.is_empty() && rest.len() == s.len() {
-                break;
-            }
-            s = rest.trim_start();
-        }
-        None
+            s = if key.is_empty() && rest.len() == s.len() { "" } else { rest.trim_start() };
+            Some((key, val))
+        })
+    }
+
+    pub fn tag(&self) -> &'a str {
+        self.parts().0
+    }
+
+    /// What is directly inside, texts included.
+    pub fn children(self) -> impl Iterator<Item = Part<'d, 'a>> {
+        self.doc.parts(self.idx + 1, self.doc.nodes[self.idx].end as usize)
     }
 
     pub fn attr(&self, name: &str) -> Option<String> {
