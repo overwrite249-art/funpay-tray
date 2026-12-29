@@ -405,7 +405,7 @@ fn fields(form: El<'_, '_>) -> Vec<Field> {
         } else if e.is("input", "") {
             f.kind = match e.attr("type").unwrap_or_default().to_lowercase().as_str() {
                 "hidden" => FieldKind::Hidden,
-@LINE408@
+                "password" => FieldKind::Secret,
                 "checkbox" => FieldKind::Check,
                 "radio" => {
                     // Buttons with the same name are one choice.
@@ -457,7 +457,7 @@ mod tests {
         <div class="param-item"><h5>Подробное описание</h5><div>Плечи<br />
             на арка</div></div>
         <div class="param-item"><h5>Ссылка на обмен в Steam</h5><div class="text-bold">
-@LINE460@
+            https://steamcommunity.com/tradeoffer/new/?partner=1234567&amp;token=made-up1
         </div></div>
         <div class="param-item"><h5>Открыт</h5><div>
             <strong>29 ноября 2022 в 19:06 <span class="text-nowrap">(2 года назад)</span></strong></div></div>
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!((o.state, o.title.as_str(), o.sum.as_str()), (OrderState::Refunded, "🟥 Плечи на арка 🟥", "90 ₽"));
         let params: Vec<_> = o.params.iter().map(|p| (p.name.as_str(), p.value.as_str())).collect();
         assert_eq!(params[..3], [("Игра", "Dota 2"), ("Категория", "Предметы"), ("Подробное описание", "Плечи\nна арка")]);
-@LINE490@
+        assert_eq!(params[3].1, "https://steamcommunity.com/tradeoffer/new/?partner=1234567&token=made-up1");
         assert_eq!(params[4], ("Открыт", "29 ноября 2022 в 19:06 (2 года назад)"));
         assert_eq!(o.params[1].link, "https://funpay.com/lots/210/");
         assert_eq!((o.who.name.as_str(), o.who.id, o.who.online), ("Zaratrusta", 5_251_178, false));
