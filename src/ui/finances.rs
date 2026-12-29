@@ -2,6 +2,10 @@ use super::kit::{self, Icon, bold, c, regular};
 use super::*;
 
 impl App {
+    pub(super) fn reload_money(&mut self) {
+        self.ask_money(false);
+    }
+
     fn ask_money(&mut self, more: bool) {
         self.money.loading = true;
         self.money.asked = true;
@@ -67,9 +71,8 @@ impl App {
                 ui.painter().galley(rect.min, sum, c(th.text));
                 ui.painter().galley(pos2(rect.left(), rect.top() + 27.0), note, c(th.muted));
             }
-            // Moving money stays on the site, behind its own confirmations.
-            if kit::button(ui, &th, t("Withdraw on funpay.com", "Вивести на funpay.com"), false).clicked() {
-                platform::open_url("https://funpay.com/account/balance");
+            if kit::button(ui, &th, t("Withdraw", "Вивести"), false).clicked() {
+                self.open_withdrawal();
             }
         });
     }
@@ -101,13 +104,14 @@ impl App {
         let rows = self.money.items.len();
         let count = rows + usize::from(self.money.more);
         let mut ask = false;
+        let mut details = None;
         egui::ScrollArea::vertical().id_salt(("money", self.money.kind as u8)).auto_shrink([false, false]).show_rows(
             ui,
             ROW,
             count,
             |ui, range| {
                 for i in range {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                     let Some(m) = self.money.items.get(i) else {
                         ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(24.0, 7.0))), |ui| {
                             ui.horizontal(|ui| {
@@ -124,6 +128,12 @@ impl App {
                     let (date, title, state, sum) = cols(rect);
                     let p = ui.painter();
                     let inner = rect.left() + 24.0..=rect.right() - 24.0;
+                    if (r.hovered() || r.has_focus()) && !m.id.is_empty() {
+                        p.rect_filled(rect.shrink2(vec2(14.0, 0.0)), CornerRadius::ZERO, c(th.raised));
+                    }
+                    if r.clicked() && !m.id.is_empty() {
+                        details = Some((m.id.clone(), crate::api::order_of(&m.title)));
+                    }
                     p.hline(inner, rect.top(), Stroke::new(1.0, c(th.line)));
                     let mid = rect.center().y;
                     let put = |x: f32, g: std::sync::Arc<egui::Galley>| p.galley(pos2(x, mid - g.size().y / 2.0), g, c(th.text));
@@ -159,6 +169,11 @@ impl App {
         );
         if ask {
             self.ask_money(true);
+        }
+        match details {
+            Some((_, Some(order))) => self.open_order(&order),
+            Some((id, None)) => self.go(&format!("users/transaction?id={}", crate::api::encode(&id))),
+            None => {}
         }
     }
 }
